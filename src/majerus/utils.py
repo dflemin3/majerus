@@ -95,13 +95,13 @@ start_tourney_20212022 = datetime(2022, 3, 15)
 end_tourney_20212022 = datetime(2022, 4, 4)
 
 # 2022-2023
-start_reg_20222023 = datetime(2021, 11, 7)
-end_reg_20222023 = datetime(2022, 3, 12)
-start_tourney_20222023 = datetime(2022, 3, 14)
-end_tourney_20222023 = datetime(2022, 4, 3)
+start_reg_20222023 = datetime(2022, 11, 7)
+end_reg_20222023 = datetime(2023, 3, 12)
+start_tourney_20222023 = datetime(2023, 3, 14)
+end_tourney_20222023 = datetime(2023, 4, 3)
 
 # 2023-2024
-start_reg_20232024 = datetime(2021, 11, 6)
-end_reg_20232024 = datetime(2022, 3, 17)
-start_tourney_20232024 = None
-end_tourney_20232024 = None
+start_reg_20232024 = datetime(2023, 11, 6)
+end_reg_20232024 = datetime(2024, 3, 17)
+start_tourney_20232024 = datetime(2024, 3, 19)
+end_tourney_20232024 = datetime(2024, 4, 8)
