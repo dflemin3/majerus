@@ -1,19 +1,40 @@
-*__pycache__/
-*htmlcov
-*.coverage
-majerus.egg-info/*
-build/*
-dist/*
-*.ipynb_checkpoints
-*.egg_info
-*.DS_Store
-*.png
-*.pdf
-*.cache
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build / distribution
+build/
+dist/
+*.egg-info/
+*.egg
+src/*.egg-info/
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# Tooling caches
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# ML artifacts
+*.pkl
+*.joblib
 *.h5
 *.npz
-*.csv
-.pytest_cache
-data/*
-dev/*
-scripts/*
+models/
+
+# Local data cache (raw scraped CSVs)
+data/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+.ipynb_checkpoints/
