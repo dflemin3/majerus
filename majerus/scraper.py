@@ -20,8 +20,7 @@ from . import parser
 import numpy as np
 
 
-__all__ = ["scrape_team_game_logs_basic", "scrape_team_game_logs_adv",
-           "scrape_team_game_logs"]
+__all__ = []
 
 
 def scrape_team_game_logs_basic(team : str, season : int, verbose : bool=False,

@@ -13,10 +13,11 @@ won the game and what the total score was.
 import pandas as pd
 import numpy as np
 import os
+from typing import Union
 from . import parser
 
 
-__all__ = ["process_game_logs"]
+__all__ = []
 
 
 def __home_name(location : str, team : str, opponent : str) -> str:
@@ -43,7 +44,7 @@ def __home_name(location : str, team : str, opponent : str) -> str:
         return opponent
 
 
-def process_game_logs(df : pd.DataFrame, team : str, 
+def process_game_logs(df : Union[pd.DataFrame, str], team : str, 
                       skip_first_n : str=10, verbose : bool=False) -> pd.DataFrame:
     """
     Process game_logs from df into a dataframe where each row
@@ -53,9 +54,10 @@ def process_game_logs(df : pd.DataFrame, team : str,
 
     Parameters
     ----------
-    df : pandas.DataFrame
+    df : pandas.DataFrame or str
         dataframe of gamelogs file loaded in via something like the following:
         df = os.path.join("../Data","allGamelogs20172018.csv", header=0, index_col=0)
+        or str for the csv file for an individual team-year
     team : str
         name of D1 college basketball team
     skip_first_n : int (optional)
@@ -77,12 +79,16 @@ def process_game_logs(df : pd.DataFrame, team : str,
         given team did not play D1 basketball that season.
     """
 
+    # Load data if str
+    if type(df) == str:
+        df = pd.read_csv(df)
+
     # First ensure team name is valid, catch errors, then normalize name if valid
     parsed_team = parser.name_normalizer(team, made_tourney=False,
                                          return_both=False, ignore_errors=False)
 
     # Figure out name of home team to help identify unique games
-    df["home_name"] = df.apply(lambda x : __home_name(x["Location"], x["Team"], x["Opponent"]),
+    df["home_name"] = df.apply(lambda x : __home_name(x["location"], x["team"], x["opponent"]),
                                axis=1)
 
     # Add additional columns of interest
@@ -92,7 +98,12 @@ def process_game_logs(df : pd.DataFrame, team : str,
     df['Date'] =  pd.to_datetime(df['Date'], format="%Y-%m-%d")
 
     # Define features for each team
-    featureCols = ['FGA', 'FG%', 'PF', '3P%', 'FT%', 'ORtg', 'DRtg', 'Pace',
+    #Date,opponent,team_points,opponent_points,FG,FGA,FG%,3P,3PA,3P%,FT,FTA,FT%,ORB,TRB,AST,STL,
+    #BLK,TOV,PF,opp_fg,opp_fga,opp_fg%,opp_3p,opp_3pa,opp_3p%,opp_ft,opp_fta,opp_ft%,
+    #opp_orb,opp_trb,opp_ast,opp_stl,opp_blk,opp_tov,opp_pf,location,team,team_won
+
+
+    featureCols = ['FGA', 'FG%', 'PF', '3P%', 'FT%', 
                    'FTr', '3PAr', 'TS%', 'TRB%', 'AST%', 'STL%', 'BLK%',
                    'eFG%', 'TOV%', 'ORB%', 'FT/FGA', 'DRB%']
 

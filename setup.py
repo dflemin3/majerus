@@ -48,8 +48,7 @@ setup(name = 'majerus',
       long_description = readme(),
       classifiers = [
                       'Development Status :: 1 - Alpha',
-                      'Programming Language :: Python :: 3.9',
-                      'Programming Language :: Python :: 3.10'
+                      'Programming Language :: Python :: 3.11'
                     ],
       author = 'David P. Fleming, PhD',
       author_email = 'dpfleming91@gmail.com',

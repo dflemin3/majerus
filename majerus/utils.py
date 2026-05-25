@@ -13,25 +13,7 @@ from itertools import zip_longest
 from datetime import datetime
 
 
-__all__ = ["median_unequal_arr", "start_reg_20102011", "end_reg_20102011",
-           "start_tourney_20102011", "end_tourney_20102011", "start_reg_20112012",
-           "end_reg_20112012", "start_tourney_20112012", "end_tourney_20112012",
-           "start_reg_20122013", "end_reg_20122013", "start_tourney_20122013",
-           "end_tourney_20122013", "start_reg_20132014", "end_reg_20132014",
-           "start_tourney_20132014", "end_tourney_20132014", "start_reg_20142015",
-           "end_reg_20142015",  "start_tourney_20142015", "end_tourney_20142015",
-           "start_reg_20152016", "end_reg_20152016",  "start_tourney_20152016",
-           "end_tourney_20152016", "start_reg_20162017", "end_reg_20162017",
-           "start_tourney_20162017",  "end_tourney_20162017", "start_reg_20172018",
-           "end_reg_20172018", "start_tourney_20172018",  "end_tourney_20172018",
-           "start_reg_20182019", "end_reg_20182019", "start_tourney_20182019",
-           "end_tourney_20182019", "start_reg_20192020", "end_reg_20192020",
-           "start_tourney_20192020", "end_tourney_20192020", "start_reg_20202021",
-           "end_reg_20202021", "start_tourney_20202021", "end_tourney_20202021",
-           "start_reg_20212022", "end_reg_20212022", "start_tourney_20212022",
-           "end_tourney_20212022", "start_reg_20222023", "end_reg_20222023", 
-           "start_tourney_20222023", "end_tourney_20222023", "start_reg_20232024", 
-           "end_reg_20232024", "start_tourney_20232024", "end_tourney_20232024"]
+__all__ = []
 
 
 ################################################################################
@@ -123,48 +105,3 @@ start_reg_20232024 = datetime(2021, 11, 6)
 end_reg_20232024 = datetime(2022, 3, 17)
 start_tourney_20232024 = None
 end_tourney_20232024 = None
-
-################################################################################
-#
-# Math utility functions
-#
-################################################################################
-
-
-def __median(x):
-    """
-    Compute the simple median of an array
-
-    Parameters
-    ----------
-    x : iterable
-        array
-
-    Returns
-    -------
-    avg : float
-        average
-    """
-    x = [i for i in x if i is not None]
-    return np.nanmedian(x)
-# end function
-
-
-def median_unequal_arr(x):
-    """
-    Compute the median over rows of a list of lists/iterables where the inner
-    most iterables are not necessarily the same length
-
-    Parameters
-    ----------
-    x : iterable
-        list of iterables
-
-    Returns
-    -------
-    avg : iterable
-        array of mean values whose length is equal to the length of the longest
-        iterable in x
-    """
-
-    return list(map(__median, zip_longest(*x)))
