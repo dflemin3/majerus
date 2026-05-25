@@ -34,56 +34,70 @@ def kellyBet(probWin, odds, fraction=1, oddsType="American", bankroll=1.0,
     compute the optimal fraction of the bankroll to wager in order to maximize
     the expected log of your wealth.
 
-    XXX need to finalize and validate
+    Uses the Kelly Criterion ``f = (b*p - q) / b`` where
+    ``b = decimal_odds - 1``, ``p = probWin``, ``q = 1 - p``. Negative ``f``
+    (zero or negative edge) is clamped to 0 -- you don't bet the other side
+    by flipping the sign of an asymmetric American-odds line.
 
     Parameters
     ----------
     probWin : float
-        Probability of winning the wager
+        Probability of winning the wager, in [0, 1].
     odds : float
-        Odds associated with the given wager
+        Odds associated with the given wager.
     fraction : float (optional)
-        Fraction of Kelly criterion bet to apply. Defaults to 1.
+        Fraction of Kelly criterion bet to apply (e.g. 0.5 for half-Kelly).
+        Defaults to 1.
     oddsType : str (optional)
-        Specify the type of odds inputed. Defaults to American. Other option
-        is Decimal.
+        Type of odds passed in. Case-insensitive: ``"American"`` (default)
+        or ``"Decimal"``.
     bankroll : float (optional)
-        Size of bankroll used when computing Kelly bet. Defaults to 1 (unit).
+        Size of bankroll used when computing the recommended stake.
+        Defaults to 1 (return the fractional stake).
     normalize : bool (optional)
-        Normalize the value to 2 decimals for USD bets? Defauts to True.
+        Round the result to 2 decimal places (USD cents). Defaults to True.
 
     Returns
     -------
     stake : float
-        Kelly bet. Note if stake < 0, take the other side, if available.
+        Recommended stake in the same units as ``bankroll``. Zero when the
+        wager has zero or negative expected value.
+
+    Raises
+    ------
+    ValueError
+        ``probWin`` is outside [0, 1] or ``oddsType`` isn't recognized.
     """
+    if not (0.0 <= probWin <= 1.0):
+        raise ValueError(
+            f"probWin must be within [0, 1]; got {probWin!r}"
+        )
 
-    raise NotImplementedError("Haven't coded this up and validated it yet!")
-
-    # Validate win probability
-    err_msg = "ERROR: probWin must be within the range [0,1]."
-    assert np.logical_and((probWin >= 0), (probWin <= 1)), err_msg
-
-    # Validate odds type
-    normOdds = str(oddsType).lower()
-    if normOdds == "american":
-        # Convert American odds to decimal with high precision
-        dB = americanToDecimal(odds, decimals=10) - 1.0
-    elif normOdds == "decimal":
-        dB = odds - 1.0
-    # Invalid odds type
+    odds_type_norm = str(oddsType).lower()
+    if odds_type_norm == "american":
+        decimal_odds = americanToDecimal(odds, decimals=10)
+    elif odds_type_norm == "decimal":
+        decimal_odds = float(odds)
     else:
-        raise RuntimeError("Invalid oddsType. Options = American, Decimal")
+        raise ValueError(
+            f"Unknown oddsType {oddsType!r}; expected 'American' or 'Decimal'"
+        )
 
-    # Compute fractional stake via Kelly Criterion
-    stake = (probWin * (dB + 1.0) - 1.0) / dB
+    b = decimal_odds - 1.0
+    if b <= 0:
+        raise ValueError(
+            f"Decimal odds must be > 1 (b > 0); got decimal odds {decimal_odds!r}"
+        )
 
-    # Estimate wager given bankroll, fraction
-    stake = stake * fraction * bankroll
+    q = 1.0 - probWin
+    fractional_stake = (b * probWin - q) / b
+    if fractional_stake <= 0:
+        return 0.0
 
-    # Normalize bet value to 2 decimal places for USD wagers?
+    stake = fractional_stake * float(fraction) * float(bankroll)
+
     if normalize:
-        stake = normalizeMonetaryValue(stake)
+        stake = float(normalizeMonetaryValue(stake))
 
     return stake
 # end function
