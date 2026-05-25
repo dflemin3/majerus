@@ -13,11 +13,7 @@ import pytest
 
 @pytest.fixture
 def tmp_cache_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Redirect the package data + models cache dirs into a tmp_path.
-
-    Sets MAJERUS_DATA_DIR and MAJERUS_MODELS_DIR so that any code using
-    ``majerus._paths`` writes into an isolated location during tests.
-    """
+    """Redirect package data + models cache dirs into tmp_path."""
     data_dir = tmp_path / "data"
     models_dir = tmp_path / "models"
     data_dir.mkdir()
@@ -29,7 +25,7 @@ def tmp_cache_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def synthetic_binary() -> tuple[np.ndarray, np.ndarray]:
-    """200-row, 8-feature binary classification problem with fixed seed."""
+    """200-row, 8-feature binary classification problem (seeded)."""
     rng = np.random.default_rng(42)
     n, p = 200, 8
     x = rng.standard_normal((n, p))
@@ -58,45 +54,96 @@ def pytest_collection_modifyitems(
             item.add_marker(skip_network)
 
 
-@pytest.fixture
-def tiny_gamelog_df() -> pd.DataFrame:
-    """A 30-row single-team game log matching the scraper output schema.
+# ---------------------------------------------------------------------------
+# Game-log fixtures
+# ---------------------------------------------------------------------------
 
-    Columns mirror the lowercase snake_case names the scraper emits:
-    ``team``, ``opponent``, ``location``, ``team_points``, ``opponent_points``,
-    plus a handful of basic stats. Enough rows for ``build_team_features``
-    to produce features past the ``skip_first_n=10`` warmup window.
-    """
-    rng = np.random.default_rng(7)
-    n = 30
-    teams = ["duke"] * n
-    opponents = [f"opp_{i:02d}" for i in range(n)]
-    locations = (["H"] * 15) + (["A"] * 10) + (["N"] * 5)
+_BASIC_STAT_COLS = (
+    "FG",
+    "FGA",
+    "FG%",
+    "3P",
+    "3PA",
+    "3P%",
+    "FT",
+    "FTA",
+    "FT%",
+    "ORB",
+    "TRB",
+    "AST",
+    "STL",
+    "BLK",
+    "TOV",
+    "PF",
+)
+_OPP_STAT_COLS = (
+    "opp_fg",
+    "opp_fga",
+    "opp_fg%",
+    "opp_3p",
+    "opp_3pa",
+    "opp_3p%",
+    "opp_ft",
+    "opp_fta",
+    "opp_ft%",
+    "opp_orb",
+    "opp_trb",
+    "opp_ast",
+    "opp_stl",
+    "opp_blk",
+    "opp_tov",
+    "opp_pf",
+)
+
+
+def _synthetic_team_season(team: str, opponents: list[str], rng: np.random.Generator,
+                            start_date: str = "2023-11-07") -> pd.DataFrame:
+    """One team's season: plays each opponent twice (home/away)."""
+    games = []
+    for opp in opponents:
+        for loc in ("H", "A"):
+            games.append((team, opp, loc))
+    n = len(games)
+    dates = pd.date_range(start=start_date, periods=n, freq="3D")
     team_points = rng.integers(60, 95, size=n)
     opp_points = rng.integers(55, 92, size=n)
-    return pd.DataFrame(
-        {
-            "team": teams,
-            "opponent": opponents,
-            "location": locations,
-            "team_points": team_points,
-            "opponent_points": opp_points,
-            "fga": rng.integers(50, 80, size=n).astype(float),
-            "fg_pct": rng.uniform(0.35, 0.55, size=n),
-            "tp_pct": rng.uniform(0.25, 0.45, size=n),
-            "ft_pct": rng.uniform(0.6, 0.85, size=n),
-            "trb_pct": rng.uniform(40.0, 60.0, size=n),
-            "ast_pct": rng.uniform(40.0, 65.0, size=n),
-            "stl_pct": rng.uniform(5.0, 13.0, size=n),
-            "blk_pct": rng.uniform(5.0, 15.0, size=n),
-            "tov_pct": rng.uniform(10.0, 22.0, size=n),
-            "orb_pct": rng.uniform(20.0, 38.0, size=n),
-            "drb_pct": rng.uniform(60.0, 80.0, size=n),
-            "efg_pct": rng.uniform(0.4, 0.58, size=n),
-            "ts_pct": rng.uniform(0.45, 0.62, size=n),
-            "ft_fga": rng.uniform(0.15, 0.35, size=n),
-            "ftr": rng.uniform(0.2, 0.4, size=n),
-            "tpar": rng.uniform(0.2, 0.5, size=n),
-            "pf": rng.integers(10, 25, size=n).astype(float),
-        }
-    )
+    rows = {
+        "Date": dates,
+        "team": [g[0] for g in games],
+        "opponent": [g[1] for g in games],
+        "location": [g[2] for g in games],
+        "team_points": team_points.astype(float),
+        "opponent_points": opp_points.astype(float),
+        "team_won": (team_points > opp_points).astype(int),
+    }
+    for col in _BASIC_STAT_COLS:
+        if col.endswith("%"):
+            rows[col] = rng.uniform(0.3, 0.6, size=n)
+        else:
+            rows[col] = rng.integers(5, 40, size=n).astype(float)
+    for col in _OPP_STAT_COLS:
+        if col.endswith("%"):
+            rows[col] = rng.uniform(0.3, 0.6, size=n)
+        else:
+            rows[col] = rng.integers(5, 40, size=n).astype(float)
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture
+def tiny_gamelog_df() -> pd.DataFrame:
+    """A multi-team mini-season matching the scraper's output schema.
+
+    Four teams (``team_a``..``team_d``) each play the other three twice
+    (home/away). Columns match what ``majerus.scraper.scrape_team_game_logs_basic``
+    emits: lowercase metadata (``team``, ``opponent``, ``location``,
+    ``team_points``, ``opponent_points``, ``team_won``), uppercase basic
+    stat columns (``FGA``, ``FG%``, ...), and ``opp_*`` lowercase opponent
+    columns. ``Date`` is a real datetime column.
+    """
+    rng = np.random.default_rng(7)
+    teams = ["duke", "north-carolina", "kansas", "kentucky"]
+    frames = [
+        _synthetic_team_season(t, [o for o in teams if o != t], rng)
+        for t in teams
+    ]
+    return pd.concat(frames, ignore_index=True)
