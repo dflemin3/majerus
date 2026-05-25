@@ -154,9 +154,8 @@ def decimalOddsReturn(stake, odds, success, returnNet=False):
         whether returnNet is True or False. Defaults to returning the profit.
     """
 
-    # Validate that stake is positive
-    err_msg = "ERROR: Can only place a positive stake: stake = %e" % stake
-    assert stake > 0, err_msg
+    if stake <= 0:
+        raise ValueError(f"stake must be positive; got {stake!r}")
 
     # If the bet was successful...
     if success:
@@ -205,9 +204,8 @@ def americanOddsReturn(stake, odds, success, returnNet=False):
         whether returnNet is True or False. Defaults to returning the profit.
     """
 
-    # Validate that stake is positive
-    err_msg = "ERROR: Can only place a positive stake: stake = %e" % stake
-    assert stake > 0, err_msg
+    if stake <= 0:
+        raise ValueError(f"stake must be positive; got {stake!r}")
 
     # Handle + and - odds
     if odds < 0:
@@ -288,9 +286,10 @@ def decimalToAmerican(odds, decimals=None):
         American odds
     """
 
-    # Validate odds
-    err_msg = "ERROR: decimalToAmerican requires decimal odds > 1."
-    assert odds > 1, err_msg
+    if odds <= 1:
+        raise ValueError(
+            f"decimalToAmerican requires decimal odds > 1; got {odds!r}"
+        )
 
     # Handle + and - odds
     if odds < 2:

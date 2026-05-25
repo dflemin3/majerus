@@ -8,19 +8,22 @@ data from men's college basketball reference: https://www.sports-reference.com/c
 """
 
 # Imports
-import requests
+import logging
+
+import numpy as np
 import pandas as pd
-import numpy as np
-import unicodedata
-import string
-import os
-import re
-from datetime import datetime
+import requests
+
 from . import parser
-import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
-__all__ = []
+__all__ = [
+    "scrape_team_game_logs_basic",
+    "scrape_team_game_logs_adv",
+    "scrape_team_game_logs",
+]
 
 
 def scrape_team_game_logs_basic(team : str, season : int, verbose : bool=False,
@@ -65,24 +68,29 @@ def scrape_team_game_logs_basic(team : str, season : int, verbose : bool=False,
     parsed_team = parser.name_normalizer(team, ignore_errors=False)
 
     if verbose:
-        print(f"Scraping all basic gamelogs for {parsed_team} for the {season-1}-{season} season.")
+        logger.info(
+            "scraping basic gamelogs for %s for the %d-%d season",
+            parsed_team, season - 1, season,
+        )
 
-    # Initialize gamelog
-    url = f"http://www.sports-reference.com/cbb/schools/{parsed_team}/{season}-gamelogs.html"
+    url = f"https://www.sports-reference.com/cbb/schools/{parsed_team}/{season}-gamelogs.html"
 
-    # Scrape using requests
-    try: 
+    try:
         r = requests.get(url, proxies=proxies, headers=headers)
         if r.status_code < 400:
-            # Parse response data using pandas after successful request
-            df = pd.read_html(r.content, parse_dates=True, attrs={'id': 'sgl-basic_NCAAM'},
-                                header=1, index_col=1)[0]
-        else: 
-            print(f"Failed request with status code {r.status_code}") 
+            df = pd.read_html(
+                r.content,
+                parse_dates=True,
+                attrs={"id": "sgl-basic_NCAAM"},
+                header=1,
+                index_col=1,
+            )[0]
+        else:
+            logger.warning("request failed with status code %d", r.status_code)
             return None
-    except Exception as e: 
-        print(f"Failed request with exception {e}")
-        return None 
+    except requests.RequestException as exc:
+        logger.warning("request failed with exception: %s", exc)
+        return None
 
     # Remove NaN and junk indices that correspond to delimiter rows
     df = df[df.index.notnull()].copy()
@@ -181,24 +189,29 @@ def scrape_team_game_logs_adv(team : str, season : int, verbose : bool=False,
     parsed_team = parser.name_normalizer(team, ignore_errors=False)
 
     if verbose:
-        print(f"Scraping all advanced gamelogs for {parsed_team} for the {season-1}-{season}.")
+        logger.info(
+            "scraping advanced gamelogs for %s for the %d-%d season",
+            parsed_team, season - 1, season,
+        )
 
-    # Initialize gamelog
-    url = f"http://www.sports-reference.com/cbb/schools/{parsed_team}/{season}-gamelogs-advanced.html"
+    url = f"https://www.sports-reference.com/cbb/schools/{parsed_team}/{season}-gamelogs-advanced.html"
 
-    # Scrape using requests
-    try: 
+    try:
         r = requests.get(url, proxies=proxies, headers=headers)
         if r.status_code < 400:
-            # Parse response data using pandas after successful request
-            df = pd.read_html(r.content, parse_dates=True, attrs={'id': 'sgl-advanced'},
-                              header=1, index_col=1)[0]
-        else: 
-            print(f"Failed request with status code {r.status_code}") 
+            df = pd.read_html(
+                r.content,
+                parse_dates=True,
+                attrs={"id": "sgl-advanced"},
+                header=1,
+                index_col=1,
+            )[0]
+        else:
+            logger.warning("request failed with status code %d", r.status_code)
             return None
-    except Exception as e: 
-        print(f"Failed request with exception {e}")
-        return None 
+    except requests.RequestException as exc:
+        logger.warning("request failed with exception: %s", exc)
+        return None
 
     # Remove NaN and junk indices that correspond to delimiter rows
     df = df[df.index.notnull()].copy()

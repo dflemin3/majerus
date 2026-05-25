@@ -678,7 +678,7 @@ def conf_name_normalizer(name : str,
         if ignore_errors:
             parsed_conf = np.nan
         else:
-            err_msg = "Incorrect conference name: {parsed_conf}. See this function's docs for valid names."
+            err_msg = f"Incorrect conference name: {parsed_conf}. See this function's docs for valid names."
             raise KeyError(err_msg)
 
     return parsed_conf

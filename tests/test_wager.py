@@ -109,6 +109,60 @@ def test_kelly_raises_on_invalid_odds_type() -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# Other validation must raise ValueError, not AssertionError
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stake", [0.0, -1.0, -100.0])
+def test_decimal_odds_return_rejects_non_positive_stake(stake: float) -> None:
+    with pytest.raises(ValueError):
+        wager.decimalOddsReturn(stake=stake, odds=2.0, success=True)
+
+
+@pytest.mark.parametrize("stake", [0.0, -1.0, -100.0])
+def test_american_odds_return_rejects_non_positive_stake(stake: float) -> None:
+    with pytest.raises(ValueError):
+        wager.americanOddsReturn(stake=stake, odds=-110, success=True)
+
+
+@pytest.mark.parametrize("odds", [1.0, 0.5, -1.0, 0.0])
+def test_decimal_to_american_rejects_odds_le_1(odds: float) -> None:
+    with pytest.raises(ValueError):
+        wager.decimalToAmerican(odds=odds)
+
+
+# ---------------------------------------------------------------------------
+# Existing happy-path coverage preserved (parametrized re-write)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "american, expected_decimal",
+    [
+        (100, 2.0),
+        (-110, 1.909),
+        (200, 3.0),
+        (-200, 1.5),
+        (150, 2.5),
+    ],
+)
+def test_american_to_decimal_known_values(
+    american: float, expected_decimal: float
+) -> None:
+    assert wager.americanToDecimal(american, decimals=3) == pytest.approx(
+        expected_decimal
+    )
+
+
+@pytest.mark.parametrize("american", [-300, -200, -150, -110, 100, 110, 150, 200, 300])
+def test_american_decimal_round_trip(american: float) -> None:
+    """Round trip identity: american -> decimal -> american."""
+    dec = wager.americanToDecimal(american)
+    back = wager.decimalToAmerican(dec)
+    assert back == pytest.approx(american, rel=1e-9, abs=1e-9)
+
+
 def test_kelly_normalize_rounds_to_2_decimals() -> None:
     """normalize=True returns a 2-decimal-rounded USD value."""
     stake = wager.kellyBet(
