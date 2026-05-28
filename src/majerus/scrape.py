@@ -7,9 +7,11 @@ across the rest of the package.
 
 from __future__ import annotations
 
+import datetime
+import io
 import logging
+import time
 
-import numpy as np
 import pandas as pd
 import requests
 
@@ -23,6 +25,205 @@ __all__ = [
     "scrape_team_basic",
     "scrape_team_combined",
 ]
+
+# sports-reference.com gamelog table id (basic + advanced share it).
+_GAMELOG_TABLE_ID = "team_game_log"
+
+# Team/Opponent per-game stat columns, in the order the basic table emits them.
+# Team-side columns keep their original casing; opponent-side become ``opp_*``.
+_BASIC_STATS = (
+    "FG", "FGA", "FG%", "3P", "3PA", "3P%", "2P", "2PA", "2P%", "eFG%",
+    "FT", "FTA", "FT%", "ORB", "DRB", "TRB", "AST", "STL", "BLK", "TOV", "PF",
+)  # fmt: skip
+
+# Advanced-table id and its stat groups. The "Advanced" group holds efficiency
+# / tempo / rate metrics; the two "Four Factors" groups share level-1 names, so
+# they are prefixed ``off_`` (team offense) and ``def_`` (opponent / defense).
+_ADVANCED_TABLE_ID = "team_advanced_game_log"
+_ADVANCED_STATS = (
+    "ORtg", "DRtg", "Pace", "FTr", "3PAr", "TS%", "TRB%", "AST%", "STL%", "BLK%",
+)  # fmt: skip
+_FOUR_FACTORS = ("eFG%", "TOV%", "ORB%", "FT/FGA")
+
+# sports-reference rejects unidentified clients, so default to a browser-like
+# User-Agent unless the caller overrides it.
+_DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    )
+}
+_TIMEOUT = 30
+# Earliest season whose scraping has been validated (the 2010-11 season).
+_MIN_SEASON = 2011
+
+
+def _validate_season(season: int) -> None:
+    """Reject seasons before :data:`_MIN_SEASON` or ending in the future.
+
+    The upper bound is the current calendar year: a season ending in year ``Y``
+    completes in spring of ``Y``, so anything beyond the current year has not
+    happened yet.
+    """
+    max_season = datetime.date.today().year
+    if season > max_season:
+        raise OSError(
+            f"can't scrape season {season} from the future "
+            f"(latest scrapeable season ends in {max_season})"
+        )
+    if season < _MIN_SEASON:
+        raise OSError(
+            f"haven't validated scraping for seasons before {_MIN_SEASON - 1}-{_MIN_SEASON}"
+        )
+
+
+# Retry transient rate-limit / server errors with exponential backoff.
+_RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+_MAX_RETRIES = 3
+_BACKOFF = 1.0
+
+
+def _get(
+    url: str, headers: dict | None = None, proxies: dict | None = None
+) -> requests.Response:
+    """GET ``url`` with default headers, retrying transient failures.
+
+    Caller headers take precedence over the defaults. Responses with a
+    rate-limit / server-error status (:data:`_RETRY_STATUS`) are retried with
+    exponential backoff up to :data:`_MAX_RETRIES` times; the last response is
+    returned either way so the caller can inspect the final status.
+    """
+    merged = {**_DEFAULT_HEADERS, **(headers or {})}
+    response = None
+    for attempt in range(_MAX_RETRIES + 1):
+        response = requests.get(url, headers=merged, proxies=proxies, timeout=_TIMEOUT)
+        if response.status_code not in _RETRY_STATUS:
+            return response
+        if attempt < _MAX_RETRIES:
+            logger.warning(
+                "status %d from %s; retrying (attempt %d/%d)",
+                response.status_code,
+                url,
+                attempt + 1,
+                _MAX_RETRIES,
+            )
+            time.sleep(_BACKOFF * 2**attempt)
+    return response
+
+
+def _read_gamelog_table(html: str, table_id: str = _GAMELOG_TABLE_ID) -> pd.DataFrame:
+    """Extract a sports-reference gamelog table from a page's HTML.
+
+    sports-reference embeds its stat tables inside HTML comments to deter
+    scrapers, so the comment markers are stripped before parsing. Raises
+    ``ValueError`` if the expected table is absent (e.g. a site-layout change).
+    """
+    uncommented = html.replace("<!--", "").replace("-->", "")
+    try:
+        tables = pd.read_html(io.StringIO(uncommented), attrs={"id": table_id})
+    except ValueError as exc:  # "No tables found"
+        raise ValueError(
+            f"gamelog table id={table_id!r} not found -- sports-reference "
+            "layout may have changed"
+        ) from exc
+    return tables[0]
+
+
+def _clean_gamelog(
+    df: pd.DataFrame, team: str, normalize_names: bool
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Restructure a raw gamelog table's metadata into the canonical schema.
+
+    Shared by the basic and advanced scrapers: both tables carry the same
+    metadata block (``Date``, location, ``Opp``, ``Score``) and differ only in
+    their stat columns. Returns ``(out, df)`` where ``out`` holds the cleaned
+    metadata columns and ``df`` is the row-filtered raw table, aligned to
+    ``out`` so the caller can map stat columns onto it before dropping
+    non-D1 (unparseable-opponent) rows.
+    """
+    required = [
+        ("Unnamed: 2_level_0", "Date"),
+        ("Unnamed: 3_level_0", "Unnamed: 3_level_1"),
+        ("Unnamed: 4_level_0", "Opp"),
+        ("Score", "Tm"),
+        ("Score", "Opp"),
+        ("Score", "Rslt"),
+    ]
+    missing = [key for key in required if key not in df.columns]
+    if missing:
+        raise ValueError(
+            f"gamelog table missing expected columns {missing} -- "
+            "sports-reference layout may have changed"
+        )
+
+    date = df[("Unnamed: 2_level_0", "Date")]
+    # Drop repeated mid-table header rows ("Date") and the trailing totals row.
+    keep = date.notna() & (date != "Date")
+    df = df[keep].reset_index(drop=True)
+
+    out = pd.DataFrame(index=pd.to_datetime(df[("Unnamed: 2_level_0", "Date")]))
+    out.index.name = "Date"
+
+    location = df[("Unnamed: 3_level_0", "Unnamed: 3_level_1")]
+    out["location"] = location.map({"@": "A", "N": "N"}).fillna("H").to_numpy()
+
+    opponent = df[("Unnamed: 4_level_0", "Opp")]
+    out["opponent"] = (
+        opponent.apply(names.normalize_team_name, ignore_errors=True).to_numpy()
+        if normalize_names
+        else opponent.to_numpy()
+    )
+    out["team"] = names.normalize_team_name(team) if normalize_names else team
+
+    out["team_points"] = df[("Score", "Tm")].astype(float).to_numpy()
+    out["opponent_points"] = df[("Score", "Opp")].astype(float).to_numpy()
+    out["team_won"] = (df[("Score", "Rslt")] == "W").astype(int).to_numpy()
+
+    return out, df
+
+
+def _fetch_gamelog(
+    team: str,
+    season: int,
+    *,
+    kind: str,
+    url_suffix: str,
+    table_id: str,
+    verbose: bool,
+    normalize_names: bool,
+    headers: dict | None,
+    proxies: dict | None,
+) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+    """Validate, fetch, and clean a gamelog page; map stats in the caller.
+
+    Returns ``(out, raw)`` -- cleaned metadata and the row-filtered raw table --
+    or ``None`` if the request failed. Shared by the basic/advanced scrapers,
+    which differ only in URL suffix, table id, and which stat columns they map.
+    """
+    _validate_season(season)
+    parsed_team = names.normalize_team_name(team, ignore_errors=False)
+
+    if verbose:
+        logger.info(
+            "scraping %s gamelogs for %s for the %d-%d season",
+            kind,
+            parsed_team,
+            season - 1,
+            season,
+        )
+
+    url = f"https://www.sports-reference.com/cbb/schools/{parsed_team}/{season}{url_suffix}"
+    try:
+        r = _get(url, headers, proxies)
+    except requests.RequestException as exc:
+        logger.warning("request failed with exception: %s", exc)
+        return None
+    if r.status_code >= 400:
+        logger.warning("request failed with status code %d", r.status_code)
+        return None
+
+    raw = _read_gamelog_table(r.text, table_id)
+    return _clean_gamelog(raw, team, normalize_names)
 
 
 def scrape_team_basic(
@@ -49,130 +250,25 @@ def scrape_team_basic(
         DataFrame with one row per game in canonical lowercase schema, or
         ``None`` if the request failed.
     """
-    if season > 2024:
-        raise OSError("ERROR: Can't scrape data from the future!")
-    if season < 2011:
-        raise OSError("ERROR: Haven't validated scraping for seasons < 2010-2011!")
-
-    parsed_team = names.normalize_team_name(team, ignore_errors=False)
-
-    if verbose:
-        logger.info(
-            "scraping basic gamelogs for %s for the %d-%d season",
-            parsed_team,
-            season - 1,
-            season,
-        )
-
-    url = f"https://www.sports-reference.com/cbb/schools/{parsed_team}/{season}-gamelogs.html"
-
-    try:
-        r = requests.get(url, proxies=proxies, headers=headers)
-        if r.status_code < 400:
-            df = pd.read_html(
-                r.content,
-                parse_dates=True,
-                attrs={"id": "sgl-basic_NCAAM"},
-                header=1,
-                index_col=1,
-            )[0]
-        else:
-            logger.warning("request failed with status code %d", r.status_code)
-            return None
-    except requests.RequestException as exc:
-        logger.warning("request failed with exception: %s", exc)
+    result = _fetch_gamelog(
+        team,
+        season,
+        kind="basic",
+        url_suffix="-gamelogs.html",
+        table_id=_GAMELOG_TABLE_ID,
+        verbose=verbose,
+        normalize_names=normalize_names,
+        headers=headers,
+        proxies=proxies,
+    )
+    if result is None:
         return None
+    out, raw = result
+    for stat in _BASIC_STATS:
+        out[stat] = raw[("Team", stat)].astype(float).to_numpy()
+        out[f"opp_{stat.lower()}"] = raw[("Opponent", stat)].astype(float).to_numpy()
 
-    df = df[df.index.notnull()].copy()
-    df = df[df.index != "Date"].copy()
-    df.index = pd.to_datetime(df.index, format="%Y-%m-%d")
-
-    df.drop(columns=["Unnamed: 23", "G"], inplace=True)
-    df["location"] = df["Unnamed: 2"].copy()
-    df.drop(columns=["Unnamed: 2"], inplace=True)
-
-    df["location"] = df["location"].fillna("H")
-    df["location"] = df["location"].apply(lambda x: "A" if x == "@" else x)
-
-    if normalize_names:
-        df["team"] = pd.Series([parsed_team for _ in range(len(df))], index=df.index)
-        df["Opp"] = df["Opp"].apply(names.normalize_team_name, ignore_errors=True)
-    else:
-        df["team"] = pd.Series([team for _ in range(len(df))], index=df.index)
-    df.dropna(subset=["Opp"], axis=0, inplace=True)
-
-    df["team_won"] = df["W/L"].copy()
-    df.drop(columns=["W/L"], axis=0, inplace=True)
-
-    dtypes = {
-        "Opp": str,
-        "team_won": str,
-        "Tm": np.float64,
-        "Opp.1": np.float64,
-        "FG": np.float64,
-        "FGA": np.float64,
-        "FG%": np.float64,
-        "3P": np.float64,
-        "3PA": np.float64,
-        "3P%": np.float64,
-        "FT": np.float64,
-        "FTA": np.float64,
-        "FT%": np.float64,
-        "ORB": np.float64,
-        "TRB": np.float64,
-        "AST": np.float64,
-        "STL": np.float64,
-        "BLK": np.float64,
-        "TOV": np.float64,
-        "PF": np.float64,
-        "FG.1": np.float64,
-        "FGA.1": np.float64,
-        "FG%.1": np.float64,
-        "3P.1": np.float64,
-        "3PA.1": np.float64,
-        "3P%.1": np.float64,
-        "FT.1": np.float64,
-        "FTA.1": np.float64,
-        "FT%.1": np.float64,
-        "ORB.1": np.float64,
-        "TRB.1": np.float64,
-        "AST.1": np.float64,
-        "STL.1": np.float64,
-        "BLK.1": np.float64,
-        "TOV.1": np.float64,
-        "PF.1": np.float64,
-        "location": str,
-        "team": str,
-    }
-    df = df.astype(dtypes)
-
-    df["team_won"] = df["team_won"].apply(lambda x: str(x).split()[0])
-    df["team_won"] = df["team_won"].apply(lambda x: 1 if x == "W" else 0)
-
-    col_map = {
-        "Opp": "opponent",
-        "Tm": "team_points",
-        "Opp.1": "opponent_points",
-        "FG.1": "opp_fg",
-        "FGA.1": "opp_fga",
-        "FG%.1": "opp_fg%",
-        "3P.1": "opp_3p",
-        "3PA.1": "opp_3pa",
-        "3P%.1": "opp_3p%",
-        "FT.1": "opp_ft",
-        "FTA.1": "opp_fta",
-        "FT%.1": "opp_ft%",
-        "ORB.1": "opp_orb",
-        "TRB.1": "opp_trb",
-        "AST.1": "opp_ast",
-        "STL.1": "opp_stl",
-        "BLK.1": "opp_blk",
-        "TOV.1": "opp_tov",
-        "PF.1": "opp_pf",
-    }
-    df.rename(columns=col_map, inplace=True)
-
-    return df
+    return out.dropna(subset=["opponent"])
 
 
 def scrape_team_advanced(
@@ -199,103 +295,29 @@ def scrape_team_advanced(
         DataFrame with one row per game in canonical lowercase schema, or
         ``None`` if the request failed.
     """
-    if season > 2024:
-        raise OSError("ERROR: Can't scrape data from the future!")
-    if season < 2011:
-        raise OSError("ERROR: Haven't validated scraping for seasons < 2010-2011!")
-
-    parsed_team = names.normalize_team_name(team, ignore_errors=False)
-
-    if verbose:
-        logger.info(
-            "scraping advanced gamelogs for %s for the %d-%d season",
-            parsed_team,
-            season - 1,
-            season,
-        )
-
-    url = f"https://www.sports-reference.com/cbb/schools/{parsed_team}/{season}-gamelogs-advanced.html"
-
-    try:
-        r = requests.get(url, proxies=proxies, headers=headers)
-        if r.status_code < 400:
-            df = pd.read_html(
-                r.content,
-                parse_dates=True,
-                attrs={"id": "sgl-advanced"},
-                header=1,
-                index_col=1,
-            )[0]
-        else:
-            logger.warning("request failed with status code %d", r.status_code)
-            return None
-    except requests.RequestException as exc:
-        logger.warning("request failed with exception: %s", exc)
+    result = _fetch_gamelog(
+        team,
+        season,
+        kind="advanced",
+        url_suffix="-gamelogs-advanced.html",
+        table_id=_ADVANCED_TABLE_ID,
+        verbose=verbose,
+        normalize_names=normalize_names,
+        headers=headers,
+        proxies=proxies,
+    )
+    if result is None:
         return None
+    out, raw = result
+    for stat in _ADVANCED_STATS:
+        out[stat] = raw[("Advanced", stat)].astype(float).to_numpy()
+    for stat in _FOUR_FACTORS:
+        off = raw[("Offensive Four Factors", stat)].astype(float).to_numpy()
+        dfn = raw[("Defensive Four Factors", stat)].astype(float).to_numpy()
+        out[f"off_{stat}"] = off
+        out[f"def_{stat}"] = dfn
 
-    df = df[df.index.notnull()].copy()
-    df = df[df.index != "Date"].copy()
-    df.index = pd.to_datetime(df.index, format="%Y-%m-%d")
-
-    df.drop(columns=["Unnamed: 17", "Unnamed: 22", "G"], inplace=True)
-    df["location"] = df["Unnamed: 2"].copy()
-    df.drop(columns=["Unnamed: 2"], inplace=True)
-
-    df["location"] = df["location"].fillna("H")
-    df["location"] = df["location"].apply(lambda x: "A" if x == "@" else x)
-
-    if normalize_names:
-        df["team"] = pd.Series([parsed_team for _ in range(len(df))], index=df.index)
-        df["Opp"] = df["Opp"].apply(names.normalize_team_name, ignore_errors=True)
-    else:
-        df["team"] = pd.Series([team for _ in range(len(df))], index=df.index)
-    df.dropna(subset=["Opp"], axis=0, inplace=True)
-
-    df["team_won"] = df["W/L"].copy()
-    df.drop(columns=["W/L"], axis=0, inplace=True)
-
-    dtypes = {
-        "Opp": str,
-        "Tm": np.float64,
-        "Opp.1": np.float64,
-        "ORtg": np.float64,
-        "DRtg": np.float64,
-        "Pace": np.float64,
-        "FTr": np.float64,
-        "3PAr": np.float64,
-        "TS%": np.float64,
-        "TRB%": np.float64,
-        "AST%": np.float64,
-        "STL%": np.float64,
-        "BLK%": np.float64,
-        "eFG%": np.float64,
-        "TOV%": np.float64,
-        "ORB%": np.float64,
-        "FT/FGA": np.float64,
-        "eFG%.1": np.float64,
-        "TOV%.1": np.float64,
-        "DRB%": np.float64,
-        "FT/FGA.1": np.float64,
-        "location": str,
-        "team": str,
-        "team_won": str,
-    }
-    df = df.astype(dtypes)
-
-    df["team_won"] = df["team_won"].apply(lambda x: str(x).split()[0])
-    df["team_won"] = df["team_won"].apply(lambda x: 1 if x == "W" else 0)
-
-    col_map = {
-        "Opp": "opponent",
-        "Tm": "team_points",
-        "Opp.1": "opponent_points",
-        "eFG%.1": "opponent_efg%",
-        "TOV%.1": "opponent_tov%",
-        "FT/FGA.1": "opponent_ft_per_fga",
-    }
-    df.rename(columns=col_map, inplace=True)
-
-    return df
+    return out.dropna(subset=["opponent"])
 
 
 def scrape_team_combined(
@@ -305,7 +327,7 @@ def scrape_team_combined(
     normalize_names: bool = True,
     headers: dict | None = None,
     proxies: dict | None = None,
-) -> pd.DataFrame:
+) -> pd.DataFrame | None:
     """Scrape and merge basic + advanced gamelogs for ``team`` in ``season``.
 
     Args:
@@ -328,6 +350,9 @@ def scrape_team_combined(
         headers=headers,
         proxies=proxies,
     )
+    if df_basic is None:
+        return None
+
     df_adv = scrape_team_advanced(
         team,
         season,
@@ -336,6 +361,8 @@ def scrape_team_combined(
         headers=headers,
         proxies=proxies,
     )
+    if df_adv is None:
+        return df_basic  # basic-only is still usable
 
     df = df_basic.join(df_adv, how="left", rsuffix="_dup")
     drop_cols = [x for x in df if x.endswith("_dup")]

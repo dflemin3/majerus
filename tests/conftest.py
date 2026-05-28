@@ -42,6 +42,12 @@ def _quiet_mpl(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
 
 
+@pytest.fixture(scope="module")
+def vcr_config() -> dict:
+    """Keep recorded cassettes free of volatile request/response headers."""
+    return {"filter_headers": ["user-agent", "cookie", "set-cookie"]}
+
+
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
