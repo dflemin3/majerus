@@ -56,9 +56,7 @@ Repository = "https://github.com/dflemin3/majerus"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/majerus"]
-
-[tool.hatch.build.targets.wheel.shared-data]
-"src/majerus/data" = "majerus/data"
+include = ["src/majerus/data/*.json"]
 
 [tool.ruff]
 line-length = 88

@@ -30,8 +30,8 @@ htmlcov/
 *.npz
 models/
 
-# Local data cache (raw scraped CSVs)
-data/
+# Local data cache (raw scraped CSVs) - anchored to repo root only
+/data/
 
 # Editor / OS
 .DS_Store
