@@ -96,8 +96,12 @@ _OPP_STAT_COLS = (
 )
 
 
-def _synthetic_team_season(team: str, opponents: list[str], rng: np.random.Generator,
-                            start_date: str = "2023-11-07") -> pd.DataFrame:
+def _synthetic_team_season(
+    team: str,
+    opponents: list[str],
+    rng: np.random.Generator,
+    start_date: str = "2023-11-07",
+) -> pd.DataFrame:
     """One team's season: plays each opponent twice (home/away)."""
     games = []
     for opp in opponents:
@@ -134,7 +138,7 @@ def tiny_gamelog_df() -> pd.DataFrame:
     """A multi-team mini-season matching the scraper's output schema.
 
     Four teams (``team_a``..``team_d``) each play the other three twice
-    (home/away). Columns match what ``majerus.scraper.scrape_team_game_logs_basic``
+    (home/away). Columns match what ``majerus.scrape.scrape_team_basic``
     emits: lowercase metadata (``team``, ``opponent``, ``location``,
     ``team_points``, ``opponent_points``, ``team_won``), uppercase basic
     stat columns (``FGA``, ``FG%``, ...), and ``opp_*`` lowercase opponent
@@ -143,7 +147,6 @@ def tiny_gamelog_df() -> pd.DataFrame:
     rng = np.random.default_rng(7)
     teams = ["duke", "north-carolina", "kansas", "kentucky"]
     frames = [
-        _synthetic_team_season(t, [o for o in teams if o != t], rng)
-        for t in teams
+        _synthetic_team_season(t, [o for o in teams if o != t], rng) for t in teams
     ]
     return pd.concat(frames, ignore_index=True)

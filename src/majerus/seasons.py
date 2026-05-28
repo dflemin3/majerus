@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-# -*- coding: utf-8 -*-
 """Season-boundary date constants for NCAA men's college basketball.
 
 Backed by ``majerus.data.seasons.json``. For each season ``YYYY-ZZZZ``

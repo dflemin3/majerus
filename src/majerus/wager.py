@@ -1,86 +1,72 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-"""
-@author: dflemin3
+"""Stake sizing and odds-conversion utilities.
 
-This file contains routines estimating optimal stake sizes, given prior odds and
-estimated probabilities of success. This file also contains utilities for working
-with typical stake systems, e.g. converting from decimal to American odds.
-
-XXX: - validate input types, e.g. float stakes
-     - implement Wager class to handle wager, returns, etc
-
+Implements the Kelly criterion stake recommendation plus helpers for
+converting between American and decimal odds and computing realized
+returns / profits.
 """
 
-# Imports
+from __future__ import annotations
+
 import numpy as np
 
-
-__all__ = ["decimalOddsReturn", "americanOddsReturn", "normalizeMonetaryValue",
-           "americanToDecimal", "decimalToAmerican"]
-
-
-################################################################################
-#
-# Kelly criterion-related functions - maximize the expected log of wealth
-#
-################################################################################
+__all__ = [
+    "american_odds_return",
+    "american_to_decimal",
+    "decimal_odds_return",
+    "decimal_to_american",
+    "kelly_stake",
+    "normalize_monetary_value",
+]
 
 
-def kellyBet(probWin, odds, fraction=1, oddsType="American", bankroll=1.0,
-             normalize=True):
-    """
-    Given odds (and the type of odds), the probability of winning the bet,
-    compute the optimal fraction of the bankroll to wager in order to maximize
-    the expected log of your wealth.
+# ---------------------------------------------------------------------------
+# Kelly criterion
+# ---------------------------------------------------------------------------
 
-    Uses the Kelly Criterion ``f = (b*p - q) / b`` where
-    ``b = decimal_odds - 1``, ``p = probWin``, ``q = 1 - p``. Negative ``f``
-    (zero or negative edge) is clamped to 0 -- you don't bet the other side
-    by flipping the sign of an asymmetric American-odds line.
 
-    Parameters
-    ----------
-    probWin : float
-        Probability of winning the wager, in [0, 1].
-    odds : float
-        Odds associated with the given wager.
-    fraction : float (optional)
-        Fraction of Kelly criterion bet to apply (e.g. 0.5 for half-Kelly).
-        Defaults to 1.
-    oddsType : str (optional)
-        Type of odds passed in. Case-insensitive: ``"American"`` (default)
-        or ``"Decimal"``.
-    bankroll : float (optional)
-        Size of bankroll used when computing the recommended stake.
-        Defaults to 1 (return the fractional stake).
-    normalize : bool (optional)
-        Round the result to 2 decimal places (USD cents). Defaults to True.
+def kelly_stake(
+    p_win: float,
+    odds: float,
+    fraction: float = 1.0,
+    odds_type: str = "American",
+    bankroll: float = 1.0,
+    normalize: bool = True,
+) -> float:
+    """Recommend a stake size via the Kelly criterion.
 
-    Returns
-    -------
-    stake : float
+    Uses ``f = (b * p - q) / b`` where ``b = decimal_odds - 1``,
+    ``p = p_win``, ``q = 1 - p``. Zero or negative edge is clamped to a
+    stake of 0 (no shorting the line).
+
+    Args:
+        p_win: Probability of winning the wager, in ``[0, 1]``.
+        odds: Odds associated with the wager.
+        fraction: Fraction of full Kelly to apply (e.g. ``0.5`` for half).
+        odds_type: ``"American"`` (default) or ``"Decimal"``. Case-insensitive.
+        bankroll: Bankroll units used to compute the recommended stake.
+            Defaults to 1 (returns the fractional stake itself).
+        normalize: Round the result to 2 decimal places (USD cents).
+
+    Returns:
         Recommended stake in the same units as ``bankroll``. Zero when the
         wager has zero or negative expected value.
 
-    Raises
-    ------
-    ValueError
-        ``probWin`` is outside [0, 1] or ``oddsType`` isn't recognized.
+    Raises:
+        ValueError: ``p_win`` is outside ``[0, 1]``, ``odds_type`` is
+            unknown, or the implied decimal odds are not strictly greater
+            than 1.
     """
-    if not (0.0 <= probWin <= 1.0):
-        raise ValueError(
-            f"probWin must be within [0, 1]; got {probWin!r}"
-        )
+    if not (0.0 <= p_win <= 1.0):
+        raise ValueError(f"p_win must be within [0, 1]; got {p_win!r}")
 
-    odds_type_norm = str(oddsType).lower()
+    odds_type_norm = str(odds_type).lower()
     if odds_type_norm == "american":
-        decimal_odds = americanToDecimal(odds, decimals=10)
+        decimal_odds = american_to_decimal(odds, decimals=10)
     elif odds_type_norm == "decimal":
         decimal_odds = float(odds)
     else:
         raise ValueError(
-            f"Unknown oddsType {oddsType!r}; expected 'American' or 'Decimal'"
+            f"Unknown odds_type {odds_type!r}; expected 'American' or 'Decimal'"
         )
 
     b = decimal_odds - 1.0
@@ -89,216 +75,128 @@ def kellyBet(probWin, odds, fraction=1, oddsType="American", bankroll=1.0,
             f"Decimal odds must be > 1 (b > 0); got decimal odds {decimal_odds!r}"
         )
 
-    q = 1.0 - probWin
-    fractional_stake = (b * probWin - q) / b
+    q = 1.0 - p_win
+    fractional_stake = (b * p_win - q) / b
     if fractional_stake <= 0:
         return 0.0
 
     stake = fractional_stake * float(fraction) * float(bankroll)
 
     if normalize:
-        stake = float(normalizeMonetaryValue(stake))
+        stake = float(normalize_monetary_value(stake))
 
     return stake
-# end function
 
 
-################################################################################
-#
-# Utility functions
-#
-################################################################################
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
 
-def normalizeMonetaryValue(val):
-    """
-    Round monetary value to proper base unit, e.g. for USD, round to 2 decimal
-    places. If val = 4.335, this function returns 4.34
-
-    Parameters
-    ----------
-    val : float
-        Monetary value, e.g. USD
-
-    Returns
-    -------
-    ret : float
-        Monetary value rounded to 2 decimal places
-    """
-
+def normalize_monetary_value(val: float) -> float:
+    """Round a monetary value to two decimal places (USD cents)."""
     return np.round(val, decimals=2)
-# end function
 
 
-def decimalOddsReturn(stake, odds, success, returnNet=False):
+def decimal_odds_return(
+    stake: float, odds: float, success: bool, return_net: bool = False
+) -> float:
+    """Compute the return on a decimal-odds wager.
+
+    Args:
+        stake: Stake size (positive, in USD).
+        odds: Decimal odds (must be > 1 for a meaningful bet).
+        success: Whether the wager won.
+        return_net: If True, return the net return (including stake
+            recovery on wins or stake loss on losses). If False (default),
+            return only the profit.
+
+    Returns:
+        Profit or net return, rounded to USD cents.
     """
-    Given a decimal odds, compute the return from the bet for a given stake and
-    whether or not the bet was successful.
-
-    Parameters
-    ----------
-    stake : float
-        total amount to stake in USD
-    odds : float
-        decimal odds associated with the bet
-    success : bool
-        whether or not the bet was successful
-    returnNet : bool (optional)
-        Whether or not to return the net return. Defaults to False, e.g. return
-        the profit computed as (netReturn - stake)
-
-    Returns
-    -------
-    ret : float
-        Either the net return or the profit (net return - stake), depending on
-        whether returnNet is True or False. Defaults to returning the profit.
-    """
-
     if stake <= 0:
         raise ValueError(f"stake must be positive; got {stake!r}")
 
-    # If the bet was successful...
     if success:
-        # Return net return?
-        if returnNet:
-            ret = (stake * odds)
-        # Return profit?
-        else:
-            ret = (stake * odds) - stake
-    # Lost the bet!
+        ret = stake * odds if return_net else stake * odds - stake
+    elif return_net:
+        ret = -stake
     else:
-        # Net return?
-        if returnNet:
-            ret = -stake
-        # Return profit?
-        else:
-            ret = 0.0
+        ret = 0.0
 
-    # Ensure correct number of decimal places
-    ret = normalizeMonetaryValue(ret)
-    return ret
-# end function
+    return normalize_monetary_value(ret)
 
 
-def americanOddsReturn(stake, odds, success, returnNet=False):
+def american_odds_return(
+    stake: float, odds: float, success: bool, return_net: bool = False
+) -> float:
+    """Compute the return on an American-odds wager.
+
+    Args:
+        stake: Stake size (positive, in USD).
+        odds: American odds (e.g. ``-110`` or ``+150``).
+        success: Whether the wager won.
+        return_net: If True, return the net return; if False, return only
+            the profit.
+
+    Returns:
+        Profit or net return, rounded to USD cents.
     """
-    Given a American odds, compute the return from the bet for a given stake and
-    whether or not the bet was successful.
-
-    Parameters
-    ----------
-    stake : float
-        total amount to stake in USD
-    odds : float
-        American odds associated with the bet
-    success : bool
-        whether or not the bet was successful
-    returnNet : bool (optional)
-        Whether or not to return the net return. Defaults to False, e.g. return
-        the profit computed as (netReturn - stake)
-
-    Returns
-    -------
-    ret : float
-        Either the net return or the profit (net return - stake), depending on
-        whether returnNet is True or False. Defaults to returning the profit.
-    """
-
     if stake <= 0:
         raise ValueError(f"stake must be positive; got {stake!r}")
 
-    # Handle + and - odds
-    if odds < 0:
-        ret = (100.0 / np.fabs(odds)) * stake
-    else:
-        ret = odds * (stake / 100.0)
+    ret = (100.0 / np.fabs(odds)) * stake if odds < 0 else odds * (stake / 100.0)
 
-    # If the bet was successful...
     if success:
-        # Return net return?
-        if returnNet:
+        if return_net:
             ret = ret + stake
-    # Lost the bet!
+    elif return_net:
+        ret = -stake
     else:
-        # Net return?
-        if returnNet:
-            ret = -stake
-        # Return profit?
-        else:
-            ret = 0.0
+        ret = 0.0
 
-    # Ensure correct number of decimal places
-    ret = normalizeMonetaryValue(ret)
+    return normalize_monetary_value(ret)
+
+
+def american_to_decimal(odds: float, decimals: int | None = None) -> float:
+    """Convert American odds to decimal odds.
+
+    The returned decimal odds compute net return: ``odds=+110`` -> ``2.1``
+    (a winning $100 wager returns $210 net).
+
+    Args:
+        odds: American odds, e.g. ``-110`` or ``+110``.
+        decimals: If set, round the result to this many decimal places.
+
+    Returns:
+        Equivalent decimal odds.
+    """
+    ret = (100.0 / np.fabs(odds)) + 1 if odds < 0 else (odds / 100.0) + 1
+    if decimals is not None:
+        return np.round(ret, decimals=decimals)
     return ret
-# end function
 
 
-def americanToDecimal(odds, decimals=None):
+def decimal_to_american(odds: float, decimals: int | None = None) -> float:
+    """Convert decimal odds to American odds.
+
+    Inverse of :func:`american_to_decimal`; ``odds=2.1`` -> ``110``.
+
+    Args:
+        odds: Decimal odds (must be > 1).
+        decimals: If set, round the result to this many decimal places.
+
+    Returns:
+        Equivalent American odds.
+
+    Raises:
+        ValueError: ``odds`` is not strictly greater than 1.
     """
-    Convert American odds to decimal odds. By definition, the decimal odds
-    returned by this function are used to compute the net return. For example,
-    when given odds = +110, this function would return ret = 2.1 as a successful
-    wager of $100 would net a profit of $110, that is, a net return of $210.
-
-    Parameters
-    ----------
-    odds : float
-        American odds, e.g. -110 or +110
-    decimals : int (optional)
-        Decimals for calculated decimal odds. Defaults to None (no rounding).
-
-    Returns
-    -------
-    ret : float
-        Decimal odds
-    """
-
-    # Handle + and - odds
-    if odds < 0:
-        ret = (100.0 / np.fabs(odds)) + 1
-    else:
-        ret = (odds / 100.0) + 1
-
-    if decimals is not None:
-        return np.round(ret, decimals=decimals)
-    else:
-        return ret
-# end function
-
-
-def decimalToAmerican(odds, decimals=None):
-    """
-    Convert decimal odds to American odds. By definition, the decimal odds
-    taken by this function are used to compute the net return. For example,
-    when given odds = 2.1, this function would return ret = 110.
-
-    Parameters
-    ----------
-    odds : float
-        decimal odds, e.g. 3.1
-    american : int (optional)
-        Decimal for calculated American odds. Defaults to None, aka no rounding,
-        but a useful choice is 0 (so -110.1 would become -110).
-
-    Returns
-    -------
-    ret : float
-        American odds
-    """
-
     if odds <= 1:
-        raise ValueError(
-            f"decimalToAmerican requires decimal odds > 1; got {odds!r}"
-        )
+        raise ValueError(f"decimal_to_american requires decimal odds > 1; got {odds!r}")
 
-    # Handle + and - odds
-    if odds < 2:
-        ret = -100.0 / (odds - 1)
-    else:
-        ret = 100 * (odds - 1)
+    ret = -100.0 / (odds - 1) if odds < 2 else 100 * (odds - 1)
 
     if decimals is not None:
         return np.round(ret, decimals=decimals)
-    else:
-        return ret
-# end function
+    return ret
