@@ -48,6 +48,29 @@ def vcr_config() -> dict:
     return {"filter_headers": ["user-agent", "cookie", "set-cookie"]}
 
 
+@pytest.fixture
+def model_frame() -> pd.DataFrame:
+    """A training-frame-shaped DataFrame for modelling tests (seeded).
+
+    Mirrors what ``dataset.build_feature_frame`` emits: numeric feature
+    columns, the binary categorical context features, a learnable
+    ``team_won`` target, a ``season`` group column, and string metadata.
+    """
+    rng = np.random.default_rng(0)
+    n = 240
+    data = {f"feat_{i}": rng.standard_normal(n) for i in range(8)}
+    df = pd.DataFrame(data)
+    df["team_at_home"] = rng.integers(0, 2, n)
+    df["neutral_site"] = rng.integers(0, 2, n)
+    logits = 1.5 * df["feat_0"] - df["feat_1"] + 0.5 * df["team_at_home"]
+    df["team_won"] = (logits + 0.5 * rng.standard_normal(n) > 0).astype(int)
+    df["season"] = rng.choice([2022, 2023, 2024], size=n)
+    df["team_name"] = "team-x"
+    df["opponent_name"] = "team-y"
+    df["Date"] = pd.Timestamp("2024-01-01")
+    return df
+
+
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
