@@ -107,6 +107,10 @@ filterwarnings = [
 source = ["src/majerus"]
 
 [tool.coverage.report]
+# Enforced wherever coverage is measured (CI test job, `make test-cov`); plain
+# `pytest` doesn't compute coverage so it's unaffected. Floor is the
+# python-testing default (80), ratcheted up toward the current ~90%.
+fail_under = 85
 exclude_lines = [
     "pragma: no cover",
     "raise NotImplementedError",
