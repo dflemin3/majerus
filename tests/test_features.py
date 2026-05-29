@@ -205,6 +205,27 @@ def test_build_team_features_matchup_edges_form_and_volatility(
     assert (result["off_eff_std"] >= 0).all()
 
 
+def test_build_team_features_venue_and_schedule_density(
+    tiny_gamelog_df: pd.DataFrame,
+) -> None:
+    """Venue point-diff splits and schedule-density context are emitted and sane."""
+    result = build_team_features(tiny_gamelog_df, "duke", skip_first_n=2)
+    assert result is not None
+
+    for col in (
+        "home_margin",
+        "away_margin",
+        "games_last_7d",
+        "back_to_back",
+        "days_since_season_start",
+    ):
+        assert col in result.columns, f"missing schedule column {col!r}"
+
+    assert set(result["back_to_back"].unique()) <= {0.0, 1.0}
+    assert (result["games_last_7d"] >= 0).all()
+    assert (result["days_since_season_start"] >= 0).all()
+
+
 def test_build_team_features_output_is_finite_and_one_row_per_game(
     tiny_gamelog_df: pd.DataFrame,
 ) -> None:

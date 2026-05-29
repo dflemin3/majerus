@@ -184,6 +184,32 @@ def _mean_cols(df: pd.DataFrame) -> list[str]:
     return cols + [col for col in _ADVANCED_COLS if col in df.columns]
 
 
+def _venue_schedule_features(
+    team_prior: pd.DataFrame, game_date: pd.Timestamp
+) -> dict[str, float]:
+    """Venue point-diff splits and schedule-density context from prior games.
+
+    Home/away margin splits fall back to the overall prior-games margin when a
+    team has no prior game at that venue yet, so the columns stay finite.
+    """
+    margin = team_prior["margin"]
+    location = team_prior["location"]
+    overall = float(margin.mean())
+    home = margin[location == "H"]
+    away = margin[location == "A"]
+
+    rest_days = (game_date - team_prior["Date"].max()).days
+    last_week = team_prior["Date"] > (game_date - pd.Timedelta(days=7))
+
+    return {
+        "home_margin": float(home.mean()) if len(home) else overall,
+        "away_margin": float(away.mean()) if len(away) else overall,
+        "games_last_7d": float(last_week.sum()),
+        "back_to_back": float(rest_days <= 1),
+        "days_since_season_start": float((game_date - team_prior["Date"].min()).days),
+    }
+
+
 def _matchup_edges(
     team_means: pd.Series,
     opp_means: pd.Series,
@@ -235,6 +261,7 @@ def _aggregate_features(
     context = _context_features(team_prior, opp_prior, game_date)
     row.update(context)
     row.update(_matchup_edges(team_means, opp_means, context, team_prior))
+    row.update(_venue_schedule_features(team_prior, game_date))
     return row
 
 
