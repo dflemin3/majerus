@@ -20,6 +20,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import sklearn
+from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
@@ -31,12 +32,7 @@ from sklearn.metrics import (
     log_loss,
     roc_auc_score,
 )
-from sklearn.model_selection import (
-    GridSearchCV,
-    GroupKFold,
-    StratifiedKFold,
-    cross_val_predict,
-)
+from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
@@ -159,16 +155,42 @@ def build_pipeline(
     return Pipeline(steps)
 
 
-def _season_aware_cv(frame: pd.DataFrame, n_splits: int):
-    """Return a ``(splitter, groups)`` pair for cross-validation.
+def _time_series_splits(
+    frame: pd.DataFrame, n_splits: int
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Forward-chaining (expanding-window) CV folds in chronological order.
 
-    Uses :class:`GroupKFold` over seasons when at least two are present (so no
-    season straddles a fold), else a stratified split.
+    Rows are ordered by ``(season, Date)`` and split with
+    :class:`~sklearn.model_selection.TimeSeriesSplit`, so every fold trains on
+    strictly earlier games and validates on strictly later ones -- mirroring
+    deployment (past predicts future) and preventing future->past leakage in
+    model selection. Returns ``(train_idx, test_idx)`` positional-index pairs
+    into ``frame``'s row order.
     """
-    if "season" in frame and frame["season"].nunique() >= 2:
-        n = min(n_splits, frame["season"].nunique())
-        return GroupKFold(n_splits=n), frame["season"].to_numpy()
-    return StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=0), None
+    sort_cols = [c for c in ("season", "Date") if c in frame.columns]
+    if sort_cols:
+        order = (
+            frame.reset_index(drop=True)
+            .sort_values(sort_cols, kind="stable")
+            .index.to_numpy()
+        )
+    else:
+        order = np.arange(len(frame))
+
+    n_splits = max(2, min(n_splits, len(frame) - 1))
+    splitter = TimeSeriesSplit(n_splits=n_splits)
+    return [(order[train], order[test]) for train, test in splitter.split(order)]
+
+
+def _score_proba(y_true, proba: np.ndarray) -> dict[str, float]:
+    """Accuracy / log-loss / ROC-AUC / Brier for positive-class probabilities."""
+    pred = (proba >= 0.5).astype(int)
+    return {
+        "accuracy": float(accuracy_score(y_true, pred)),
+        "log_loss": float(log_loss(y_true, proba)),
+        "roc_auc": float(roc_auc_score(y_true, proba)),
+        "brier": float(brier_score_loss(y_true, proba)),
+    }
 
 
 def train(
@@ -183,9 +205,11 @@ def train(
 ):
     """Train, tune, and calibrate a win-probability model on a training frame.
 
-    Hyperparameters are tuned with season-aware cross-validation (so the model
-    is validated on seasons it didn't train on), and the tuned pipeline is
-    calibrated so ``predict_proba`` yields trustworthy probabilities.
+    Hyperparameters are tuned with forward-chaining (expanding-window)
+    cross-validation in chronological order, so every fold trains on the past
+    and validates on the future -- the same direction as deployment. The tuned
+    pipeline is then calibrated (on the same forward-chaining folds) so
+    ``predict_proba`` yields trustworthy probabilities.
 
     Args:
         frame: Training frame from :mod:`majerus.dataset`.
@@ -209,17 +233,17 @@ def train(
     pipe = build_pipeline(
         numeric, categorical, estimator=estimator, selection=selection
     )
-    splitter, groups = _season_aware_cv(frame, cv)
+    splits = _time_series_splits(frame, cv)
 
     if search:
         grid = GridSearchCV(
             pipe,
             _PARAM_GRIDS[estimator],
             scoring="neg_log_loss",
-            cv=splitter,
+            cv=splits,
             n_jobs=n_jobs,
         )
-        grid.fit(x, y, groups=groups)
+        grid.fit(x, y)
         logger.info(
             "%s best CV neg-log-loss %.4f with %s",
             estimator,
@@ -233,8 +257,9 @@ def train(
     if not calibrate:
         return best
 
-    # Recalibrate a fresh clone of the tuned pipeline via cross-validation.
-    calibrated = CalibratedClassifierCV(best, method=calibration_method, cv=min(cv, 3))
+    # Calibrate on the same forward-chaining folds so the calibrator, too, is
+    # only ever fit on out-of-time predictions (no future leakage).
+    calibrated = CalibratedClassifierCV(best, method=calibration_method, cv=splits)
     calibrated.fit(x, y)
     return calibrated
 
@@ -246,14 +271,7 @@ def evaluate(model, x: pd.DataFrame, y: pd.Series) -> dict[str, float]:
         ``{"accuracy", "log_loss", "roc_auc", "brier"}`` -- discrimination
         (accuracy, ROC-AUC) and probability quality (log loss, Brier).
     """
-    proba = model.predict_proba(x)[:, 1]
-    pred = (proba >= 0.5).astype(int)
-    return {
-        "accuracy": float(accuracy_score(y, pred)),
-        "log_loss": float(log_loss(y, proba)),
-        "roc_auc": float(roc_auc_score(y, proba)),
-        "brier": float(brier_score_loss(y, proba)),
-    }
+    return _score_proba(y, model.predict_proba(x)[:, 1])
 
 
 def save_model(model, name: str, metadata: dict | None = None) -> Path:
@@ -314,9 +332,10 @@ def compare_models(
 ) -> pd.DataFrame:
     """Cross-validate several estimators and tabulate their metrics.
 
-    Each estimator's default pipeline is scored with out-of-fold predictions
-    under season-aware cross-validation -- a fast, leakage-free way to pick a
-    backend before committing to a full :func:`train` run.
+    Each estimator's default pipeline is scored on forward-chaining folds
+    (:func:`_time_series_splits`) -- always training on the past and validating
+    on the future -- a fast, leakage-free way to pick a backend before
+    committing to a full :func:`train` run. Metrics are averaged across folds.
 
     Returns:
         A DataFrame indexed by estimator name with ``accuracy``, ``log_loss``,
@@ -326,20 +345,19 @@ def compare_models(
     categorical = dataset.CATEGORICAL_FEATURES
     x = frame[numeric + categorical]
     y = frame[dataset.TARGET]
-    splitter, groups = _season_aware_cv(frame, cv)
+    splits = _time_series_splits(frame, cv)
 
     rows = {}
     for estimator in estimators:
-        pipe = build_pipeline(numeric, categorical, estimator=estimator)
-        proba = cross_val_predict(
-            pipe, x, y, cv=splitter, groups=groups, method="predict_proba"
-        )[:, 1]
-        pred = (proba >= 0.5).astype(int)
+        fold_scores = []
+        for train_idx, test_idx in splits:
+            pipe = clone(build_pipeline(numeric, categorical, estimator=estimator))
+            pipe.fit(x.iloc[train_idx], y.iloc[train_idx])
+            proba = pipe.predict_proba(x.iloc[test_idx])[:, 1]
+            fold_scores.append(_score_proba(y.iloc[test_idx], proba))
         rows[estimator] = {
-            "accuracy": float(accuracy_score(y, pred)),
-            "log_loss": float(log_loss(y, proba)),
-            "roc_auc": float(roc_auc_score(y, proba)),
-            "brier": float(brier_score_loss(y, proba)),
+            metric: float(np.mean([s[metric] for s in fold_scores]))
+            for metric in ("accuracy", "log_loss", "roc_auc", "brier")
         }
     return pd.DataFrame.from_dict(rows, orient="index").sort_values(
         "roc_auc", ascending=False

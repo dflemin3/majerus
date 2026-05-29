@@ -30,6 +30,24 @@ def _skip_unless_xgboost_runnable() -> None:
         pytest.skip(f"xgboost not available/runnable: {exc}")
 
 
+def test_cv_splits_are_forward_chaining(model_frame: pd.DataFrame) -> None:
+    """Every CV fold trains strictly in the past of its validation rows.
+
+    Guards against future->past leakage in model selection: each fold's
+    training rows must all be chronologically earlier than its validation rows.
+    """
+    splits = models._time_series_splits(model_frame, n_splits=3)
+
+    # Chronological rank of each row (0 = earliest) by (season, Date).
+    chrono = model_frame.sort_values(["season", "Date"], kind="stable").index.to_numpy()
+    rank = np.empty(len(model_frame), dtype=int)
+    rank[chrono] = np.arange(len(model_frame))
+
+    assert len(splits) >= 1
+    for train_idx, test_idx in splits:
+        assert rank[train_idx].max() < rank[test_idx].min()
+
+
 def test_build_pipeline_fits_and_predicts_proba(model_frame: pd.DataFrame) -> None:
     """A logreg pipeline fits a feature frame and emits probabilities in [0, 1]."""
     x, y = _xy(model_frame)
