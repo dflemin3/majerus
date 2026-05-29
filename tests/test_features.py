@@ -13,7 +13,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from majerus.features import add_per_game_metrics, build_team_features
+from majerus.features import (
+    add_per_game_metrics,
+    adjusted_ratings,
+    build_team_features,
+)
 
 
 def test_add_per_game_metrics_known_values() -> None:
