@@ -74,6 +74,61 @@ def test_scrape_writes_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert (tmp_path / "duke_gamelogs_basic_2023_2024.csv").exists()
 
 
+def test_scrape_all_loops_skips_existing_and_tolerates_gaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`scrape-all` loops teams, resumes past existing files, survives `None`."""
+    teams = ["duke", "kansas", "kentucky"]
+    monkeypatch.setattr(cli.names, "all_teams", lambda: teams)
+
+    calls: list[tuple[str, int]] = []
+
+    def fake_combined(team: str, season: int, **kwargs: object) -> pd.DataFrame | None:
+        calls.append((team, season))
+        if team == "kentucky":
+            return None  # team didn't play D1 that season
+        return pd.DataFrame({"team": [team], "opponent": ["x"], "team_won": [1]})
+
+    monkeypatch.setattr(cli.scrape, "scrape_team_combined", fake_combined)
+
+    # Pre-create one output to prove it is skipped (resume), not re-scraped.
+    existing = tmp_path / "duke_gamelogs_basic_2022_2023.csv"
+    existing.write_text("preexisting")
+
+    result = runner.invoke(
+        cli.app,
+        ["scrape-all", "2023", "2023", "--out", str(tmp_path), "--delay", "0"],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    assert ("duke", 2023) not in calls  # already on disk -> skipped
+    assert ("kansas", 2023) in calls
+    assert (tmp_path / "kansas_gamelogs_basic_2022_2023.csv").exists()
+    assert not (tmp_path / "kentucky_gamelogs_basic_2022_2023.csv").exists()
+    assert existing.read_text() == "preexisting"  # untouched
+
+
+def test_scrape_all_survives_a_failing_team(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An exception scraping one team doesn't halt the whole run."""
+    monkeypatch.setattr(cli.names, "all_teams", lambda: ["duke", "kansas"])
+
+    def fake_combined(team: str, season: int, **kwargs: object) -> pd.DataFrame:
+        if team == "duke":
+            raise RuntimeError("boom")
+        return pd.DataFrame({"team": [team], "opponent": ["x"], "team_won": [1]})
+
+    monkeypatch.setattr(cli.scrape, "scrape_team_combined", fake_combined)
+
+    result = runner.invoke(
+        cli.app, ["scrape-all", "2024", "2024", "--out", str(tmp_path), "--delay", "0"]
+    )
+
+    assert result.exit_code == 0, result.stdout
+    assert (tmp_path / "kansas_gamelogs_basic_2023_2024.csv").exists()
+
+
 def test_no_args_shows_help() -> None:
     """Bare invocation shows help (no_args_is_help)."""
     result = runner.invoke(cli.app, [])

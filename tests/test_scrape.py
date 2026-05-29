@@ -203,6 +203,22 @@ def test_scrape_team_combined_merges_basic_and_advanced() -> None:
     assert len(df) > 20
 
 
+@pytest.mark.vcr
+def test_scrape_team_combined_parses_old_season() -> None:
+    """An old (2010-11) season still parses -- guards the 16-season backfill.
+
+    Cassettes were originally 2024-only; this locks the parse for the earliest
+    backfilled season so layout drift across the historical range is caught.
+    """
+    df = scrape.scrape_team_combined("duke", 2011)
+
+    assert df is not None
+    for col in _CANONICAL_COLS:
+        assert col in df.columns, f"missing canonical column {col!r}"
+    assert "FGA" in df.columns and "ORtg" in df.columns
+    assert len(df) > 20
+
+
 def test_scrape_combined_returns_none_when_basic_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

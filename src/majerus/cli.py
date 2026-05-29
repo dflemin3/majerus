@@ -7,11 +7,12 @@ matchup's win probability (optionally sized with the Kelly criterion).
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import typer
 
-from . import dataset, features, models, scrape
+from . import dataset, features, models, names, scrape
 from ._logging import configure_logging
 from .wager import kelly_stake
 
@@ -44,6 +45,50 @@ def scrape_cmd(
     path = out / f"{slug}_gamelogs_basic_{season - 1}_{season}.csv"
     df.to_csv(path, index=False)
     typer.echo(f"wrote {len(df)} games to {path}")
+
+
+@app.command(name="scrape-all")
+def scrape_all(
+    start_season: int = typer.Argument(..., help="First season (inclusive)."),
+    end_season: int = typer.Argument(..., help="Last season (inclusive)."),
+    out: Path = typer.Option(Path("data"), "--out", help="Directory for CSVs."),
+    delay: float = typer.Option(
+        3.0, "--delay", help="Seconds to wait between requests (be polite)."
+    ),
+) -> None:
+    """Batch-scrape every known team across a range of seasons.
+
+    Resumable: existing CSVs are skipped, so an interrupted run can be re-run.
+    Teams that did not play D1 in a season (no data) are skipped without error.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    teams = names.all_teams()
+    written = skipped = missing = 0
+
+    for season in range(start_season, end_season + 1):
+        for team in teams:
+            path = out / f"{team}_gamelogs_basic_{season - 1}_{season}.csv"
+            if path.exists():
+                skipped += 1
+                continue
+            try:
+                df = scrape.scrape_team_combined(team, season)
+            except Exception as exc:  # one bad team shouldn't halt the whole run
+                typer.echo(f"  {team} {season}: error ({exc})")
+                missing += 1
+                continue
+            if df is None:
+                missing += 1
+                continue
+            df.to_csv(path, index=False)
+            written += 1
+            if delay:
+                time.sleep(delay)
+
+    typer.echo(
+        f"scrape-all {start_season}-{end_season}: "
+        f"{written} written, {skipped} skipped, {missing} missing"
+    )
 
 
 @app.command(name="build-dataset")
