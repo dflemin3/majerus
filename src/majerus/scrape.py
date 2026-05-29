@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 __all__ = [
+    "scrape_conferences",
     "scrape_team_advanced",
     "scrape_team_basic",
     "scrape_team_combined",
@@ -44,6 +45,9 @@ _ADVANCED_STATS = (
     "ORtg", "DRtg", "Pace", "FTr", "3PAr", "TS%", "TRB%", "AST%", "STL%", "BLK%",
 )  # fmt: skip
 _FOUR_FACTORS = ("eFG%", "TOV%", "ORB%", "FT/FGA")
+
+# Season ratings page; its "ratings" table lists every D1 school and its conf.
+_RATINGS_TABLE_ID = "ratings"
 
 # sports-reference rejects unidentified clients, so default to a browser-like
 # User-Agent unless the caller overrides it.
@@ -318,6 +322,59 @@ def scrape_team_advanced(
         out[f"def_{stat}"] = dfn
 
     return out.dropna(subset=["opponent"])
+
+
+def scrape_conferences(
+    season: int,
+    *,
+    normalize_names: bool = True,
+    headers: dict | None = None,
+    proxies: dict | None = None,
+) -> dict[str, str] | None:
+    """Scrape a season's ``{team: conference}`` map from the ratings page.
+
+    Hits ``.../cbb/seasons/men/<season>-ratings.html``, whose ``ratings`` table
+    lists every D1 school and its conference -- a single cheap request per
+    season (vs. one per team for gamelogs). Team and conference names are
+    normalized to canonical slugs; entries that fail to normalize (e.g. brand-new
+    D1 members absent from the name tables) are skipped so the map stays clean.
+
+    Args:
+        season: Year the season *ends* in (e.g. ``2024`` for 2023-24).
+        normalize_names: Normalize team / conference names to canonical slugs.
+        headers: Optional headers dict forwarded to ``requests.get``.
+        proxies: Optional proxies dict forwarded to ``requests.get``.
+
+    Returns:
+        A ``{team_slug: conf_slug}`` dict, or ``None`` if the request failed.
+    """
+    _validate_season(season)
+    url = f"https://www.sports-reference.com/cbb/seasons/men/{season}-ratings.html"
+    try:
+        r = _get(url, headers, proxies)
+    except requests.RequestException as exc:
+        logger.warning("request failed with exception: %s", exc)
+        return None
+    if r.status_code >= 400:
+        logger.warning("request failed with status code %d", r.status_code)
+        return None
+
+    table = _read_gamelog_table(r.text, table_id=_RATINGS_TABLE_ID)
+    table.columns = [c[-1] if isinstance(c, tuple) else c for c in table.columns]
+    table = table[table["School"].notna() & (table["School"] != "School")]
+
+    mapping: dict[str, str] = {}
+    for school, conf in zip(table["School"], table["Conf"], strict=False):
+        if not isinstance(school, str) or not isinstance(conf, str):
+            continue
+        if not normalize_names:
+            mapping[school] = conf
+            continue
+        team = names.normalize_team_name(school, ignore_errors=True)
+        conf_slug = names.normalize_conf_name(conf, ignore_errors=True)
+        if isinstance(team, str) and isinstance(conf_slug, str):
+            mapping[team] = conf_slug
+    return mapping
 
 
 def scrape_team_combined(

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from majerus import scrape
+from majerus import names, scrape
 
 _CANONICAL_COLS = (
     "opponent",
@@ -226,6 +226,19 @@ def test_scrape_combined_returns_none_when_basic_fails(
     monkeypatch.setattr(scrape, "scrape_team_basic", lambda *a, **k: None)
     monkeypatch.setattr(scrape, "scrape_team_advanced", lambda *a, **k: None)
     assert scrape.scrape_team_combined("duke", 2024) is None
+
+
+@pytest.mark.vcr
+def test_scrape_conferences_maps_teams_to_conf_slugs() -> None:
+    """The season ratings page yields a clean {team: conference} slug map."""
+    conf = scrape.scrape_conferences(2024)
+
+    assert conf is not None
+    assert len(conf) > 300  # essentially all of D1
+    assert conf["connecticut"] == names.normalize_conf_name("Big East")
+    assert conf["houston"] == names.normalize_conf_name("Big 12")
+    # Every value is a canonical conference slug.
+    assert all(c in names.all_confs() for c in conf.values())
 
 
 @pytest.mark.network

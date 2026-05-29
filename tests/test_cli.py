@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -127,6 +128,24 @@ def test_scrape_all_survives_a_failing_team(
 
     assert result.exit_code == 0, result.stdout
     assert (tmp_path / "kansas_gamelogs_basic_2023_2024.csv").exists()
+
+
+def test_scrape_conferences_writes_json_per_season(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`scrape-conferences` writes a conferences_<season>.json per season."""
+    monkeypatch.setattr(
+        cli.scrape, "scrape_conferences", lambda season, **k: {"duke": "acc"}
+    )
+
+    result = runner.invoke(
+        cli.app,
+        ["scrape-conferences", "2024", "2024", "--out", str(tmp_path), "--delay", "0"],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    data = json.loads((tmp_path / "conferences_2024.json").read_text())
+    assert data == {"duke": "acc"}
 
 
 def test_no_args_shows_help() -> None:

@@ -12,6 +12,7 @@ two stay in sync.
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
@@ -27,6 +28,7 @@ __all__ = [
     "TARGET",
     "build_feature_frame",
     "build_training_frame",
+    "load_conferences",
     "load_dataset",
     "load_season_gamelogs",
     "numeric_feature_columns",
@@ -70,6 +72,7 @@ def build_feature_frame(
     season: int | None = None,
     teams: list[str] | None = None,
     skip_first_n: int = 10,
+    conferences: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """Build a per-team-game feature frame from a season's gamelogs.
 
@@ -81,6 +84,9 @@ def build_feature_frame(
         season: Tagged onto each row as a ``season`` column when provided.
         teams: Restrict to these teams; defaults to every team in ``gamelogs``.
         skip_first_n: Warmup games skipped per team.
+        conferences: Optional ``{team: conference}`` map passed to
+            :func:`features.build_team_features` (adds ``conference`` /
+            ``conf_game``).
 
     Returns:
         One row per (team, game) with engineered features, the target, and
@@ -92,7 +98,7 @@ def build_feature_frame(
     frames = []
     for team in teams:
         team_frame = features.build_team_features(
-            gamelogs, team, skip_first_n=skip_first_n
+            gamelogs, team, skip_first_n=skip_first_n, conferences=conferences
         )
         if team_frame is not None and not team_frame.empty:
             frames.append(team_frame)
@@ -160,6 +166,18 @@ def load_season_gamelogs(season: int, source_dir: str | Path = "data") -> pd.Dat
     return pd.concat((pd.read_csv(p) for p in paths), ignore_index=True)
 
 
+def load_conferences(season: int, source_dir: str | Path = "data") -> dict[str, str]:
+    """Load a season's ``{team: conference}`` map written by the scraper.
+
+    Reads ``conferences_<season>.json`` from ``source_dir``. A missing file is
+    not an error -- it returns ``{}`` so conference features simply stay off.
+    """
+    path = Path(source_dir) / f"conferences_{season}.json"
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text())
+
+
 def build_training_frame(
     seasons: list[int],
     source_dir: str | Path = "data",
@@ -168,12 +186,18 @@ def build_training_frame(
     """Assemble a multi-season training frame from on-disk gamelog CSVs.
 
     Loads each season's gamelogs (:func:`load_season_gamelogs`), builds its
-    feature frame (:func:`build_feature_frame`), and stacks them.
+    feature frame (:func:`build_feature_frame`) -- applying the season's
+    conference map (:func:`load_conferences`) when present -- and stacks them.
     """
     frames = []
     for season in seasons:
         gamelogs = load_season_gamelogs(season, source_dir=source_dir)
         frames.append(
-            build_feature_frame(gamelogs, season=season, skip_first_n=skip_first_n)
+            build_feature_frame(
+                gamelogs,
+                season=season,
+                skip_first_n=skip_first_n,
+                conferences=load_conferences(season, source_dir=source_dir) or None,
+            )
         )
     return pd.concat(frames, ignore_index=True)

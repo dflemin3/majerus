@@ -226,6 +226,38 @@ def test_build_team_features_venue_and_schedule_density(
     assert (result["days_since_season_start"] >= 0).all()
 
 
+def test_build_team_features_conference_context(
+    tiny_gamelog_df: pd.DataFrame,
+) -> None:
+    """A supplied conference map adds the team's conference and a conf_game flag."""
+    conferences = {
+        "duke": "acc",
+        "north-carolina": "acc",
+        "kansas": "big-12",
+        "kentucky": "sec",
+    }
+    result = build_team_features(
+        tiny_gamelog_df, "duke", skip_first_n=2, conferences=conferences
+    )
+    assert result is not None
+    assert (result["conference"] == "acc").all()
+
+    intra = result[result["opponent_name"] == "north-carolina"]
+    inter = result[result["opponent_name"] != "north-carolina"]
+    assert (intra["conf_game"] == 1).all()
+    assert (inter["conf_game"] == 0).all()
+
+
+def test_build_team_features_without_conf_map_omits_conf_columns(
+    tiny_gamelog_df: pd.DataFrame,
+) -> None:
+    """No conference map -> no conference columns (graceful, no crash)."""
+    result = build_team_features(tiny_gamelog_df, "duke", skip_first_n=2)
+    assert result is not None
+    assert "conf_game" not in result.columns
+    assert "conference" not in result.columns
+
+
 def test_build_team_features_output_is_finite_and_one_row_per_game(
     tiny_gamelog_df: pd.DataFrame,
 ) -> None:

@@ -7,6 +7,7 @@ matchup's win probability (optionally sized with the Kelly criterion).
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -89,6 +90,31 @@ def scrape_all(
         f"scrape-all {start_season}-{end_season}: "
         f"{written} written, {skipped} skipped, {missing} missing"
     )
+
+
+@app.command(name="scrape-conferences")
+def scrape_conferences(
+    start_season: int = typer.Argument(..., help="First season (inclusive)."),
+    end_season: int = typer.Argument(..., help="Last season (inclusive)."),
+    out: Path = typer.Option(Path("data"), "--out", help="Directory for JSON maps."),
+    delay: float = typer.Option(3.0, "--delay", help="Seconds between requests."),
+) -> None:
+    """Scrape and cache each season's team->conference map (one page per season).
+
+    Writes ``conferences_<season>.json`` under ``out``; consumed automatically
+    by ``build-dataset`` to add the ``conference`` / ``conf_game`` features.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    for season in range(start_season, end_season + 1):
+        mapping = scrape.scrape_conferences(season)
+        if not mapping:
+            typer.echo(f"{season}: no conference data")
+            continue
+        path = out / f"conferences_{season}.json"
+        path.write_text(json.dumps(mapping, indent=2, sort_keys=True))
+        typer.echo(f"wrote {len(mapping)} teams to {path}")
+        if delay:
+            time.sleep(delay)
 
 
 @app.command(name="build-dataset")

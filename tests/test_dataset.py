@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -155,3 +156,36 @@ def test_build_training_frame_stacks_seasons(
 
     assert set(frame["season"].unique()) == {2023, 2024}
     assert "off_eff" in frame.columns and "team_won" in frame.columns
+
+
+def test_load_conferences_round_trips(tmp_path: Path) -> None:
+    """A per-season conference JSON loads into a {team: conf} dict."""
+    (tmp_path / "conferences_2024.json").write_text(json.dumps({"duke": "acc"}))
+    assert dataset.load_conferences(2024, source_dir=tmp_path) == {"duke": "acc"}
+
+
+def test_load_conferences_missing_returns_empty(tmp_path: Path) -> None:
+    """An absent conference file is not an error -- conf features just stay off."""
+    assert dataset.load_conferences(2099, source_dir=tmp_path) == {}
+
+
+def test_build_training_frame_applies_conference_map(
+    tiny_gamelog_df: pd.DataFrame, tmp_path: Path
+) -> None:
+    """When a conference JSON exists for a season, conf_game flows into the frame."""
+    _write_season_csvs(tiny_gamelog_df, 2024, tmp_path)
+    (tmp_path / "conferences_2024.json").write_text(
+        json.dumps(
+            {
+                "duke": "acc",
+                "north-carolina": "acc",
+                "kansas": "big-12",
+                "kentucky": "sec",
+            }
+        )
+    )
+
+    frame = dataset.build_training_frame([2024], source_dir=tmp_path, skip_first_n=2)
+
+    assert "conf_game" in frame.columns
+    assert "conf_game" in dataset.numeric_feature_columns(frame)

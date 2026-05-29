@@ -265,11 +265,31 @@ def _aggregate_features(
     return row
 
 
+def _conference_features(
+    conferences: dict[str, str] | None, team: str, opponent: str
+) -> dict[str, str | int | None]:
+    """The team's conference plus a same-conference flag vs ``opponent``.
+
+    Conference membership is fixed for a season and known before tip-off, so
+    these are leakage-free. Returns an empty dict when no map is supplied.
+    """
+    if conferences is None:
+        return {}
+    team_conf = conferences.get(team)
+    return {
+        "conference": team_conf,
+        "conf_game": int(
+            team_conf is not None and conferences.get(opponent) == team_conf
+        ),
+    }
+
+
 def build_team_features(
     df: pd.DataFrame | str,
     team: str,
     skip_first_n: int = 10,
     verbose: bool = False,
+    conferences: dict[str, str] | None = None,
 ) -> pd.DataFrame | None:
     """Aggregate per-team gamelogs into one row per game.
 
@@ -289,6 +309,9 @@ def build_team_features(
         skip_first_n: Number of warmup games per team to ignore before
             emitting rows.
         verbose: Emit per-team debug logs.
+        conferences: Optional ``{team: conference}`` map. When given, each row
+            gets the team's ``conference`` and a ``conf_game`` flag (1 if the
+            opponent shares the team's conference). Omitted when not supplied.
 
     Returns:
         One row per post-warmup game with aggregated team and opponent stats
@@ -357,6 +380,7 @@ def build_team_features(
                 "home_name": game["home_name"],
             }
         )
+        row.update(_conference_features(conferences, parsed_team, opp))
         rows.append(row)
 
     return pd.DataFrame.from_records(rows)
@@ -369,6 +393,7 @@ def build_matchup_features(
     team_at_home: bool = True,
     neutral: bool = False,
     as_of: str | pd.Timestamp | None = None,
+    conferences: dict[str, str] | None = None,
 ) -> pd.DataFrame | None:
     """Build one model-ready feature row for an *unplayed* matchup.
 
@@ -387,6 +412,8 @@ def build_matchup_features(
         neutral: Whether the game is at a neutral site.
         as_of: Only games strictly before this date inform the features;
             defaults to the day after the latest game in ``gamelogs``.
+        conferences: Optional ``{team: conference}`` map (see
+            :func:`build_team_features`); adds ``conference`` / ``conf_game``.
 
     Returns:
         A one-row DataFrame, or ``None`` if either side has no prior games.
@@ -419,6 +446,7 @@ def build_matchup_features(
             "opponent_name": opp,
             "team_at_home": 0 if neutral else int(team_at_home),
             "neutral_site": int(neutral),
+            **_conference_features(conferences, focal, opp),
         }
     )
     return pd.DataFrame([row])
