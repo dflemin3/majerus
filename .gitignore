@@ -33,6 +33,9 @@ models/
 # Local data cache (raw scraped CSVs) - anchored to repo root only
 /data/
 
+# Notebook data artifacts (keep large CSVs out of git if notebooks return)
+notebooks/*.csv
+
 # Editor / OS
 .DS_Store
 .idea/
