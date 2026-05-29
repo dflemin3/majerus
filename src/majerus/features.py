@@ -27,7 +27,11 @@ from . import names
 logger = logging.getLogger(__name__)
 
 
-__all__ = ["add_per_game_metrics", "build_team_features"]
+__all__ = [
+    "add_per_game_metrics",
+    "build_matchup_features",
+    "build_team_features",
+]
 
 
 # Raw basic-stat columns the scraper emits for the focal team.
@@ -174,6 +178,34 @@ def _context_features(
     }
 
 
+def _mean_cols(df: pd.DataFrame) -> list[str]:
+    """Columns averaged over a team's prior games (advanced cols if present)."""
+    cols = list(_TEAM_FEATURE_COLS) + DERIVED_METRICS
+    return cols + [col for col in _ADVANCED_COLS if col in df.columns]
+
+
+def _aggregate_features(
+    team_prior: pd.DataFrame,
+    opp_prior: pd.DataFrame,
+    mean_cols: list[str],
+    game_date: pd.Timestamp,
+) -> dict[str, float]:
+    """Aggregate one feature row from a team's and opponent's prior games.
+
+    Both ``team_prior`` and ``opp_prior`` must be sorted by date ascending.
+    Produces the team means, the ``opp_*`` opponent means, and form context --
+    shared by per-game (:func:`build_team_features`) and matchup
+    (:func:`build_matchup_features`) construction.
+    """
+    team_means = team_prior[mean_cols].astype(float).mean()
+    opp_means = opp_prior[mean_cols].astype(float).mean()
+
+    row = {col: team_means[col] for col in mean_cols}
+    row.update({f"opp_{col.lower()}": opp_means[col] for col in mean_cols})
+    row.update(_context_features(team_prior, opp_prior, game_date))
+    return row
+
+
 def build_team_features(
     df: pd.DataFrame | str,
     team: str,
@@ -212,6 +244,10 @@ def build_team_features(
     )
 
     df = df.copy()
+    # Points may arrive as strings (historical CSVs use literal "NAN"); coerce
+    # before arithmetic so total_score is numeric, not string-concatenated.
+    df["team_points"] = pd.to_numeric(df["team_points"], errors="coerce")
+    df["opponent_points"] = pd.to_numeric(df["opponent_points"], errors="coerce")
     df["home_name"] = df.apply(
         lambda x: _home_name(x["location"], x["team"], x["opponent"]), axis=1
     )
@@ -224,10 +260,7 @@ def build_team_features(
     # both the focal team and its opponents can be aggregated from them.
     df = add_per_game_metrics(df)
 
-    # Columns averaged over each team's prior-games window. Advanced columns
-    # are included only when the combined scraper supplied them.
-    mean_cols = list(_TEAM_FEATURE_COLS) + DERIVED_METRICS
-    mean_cols += [col for col in _ADVANCED_COLS if col in df.columns]
+    mean_cols = _mean_cols(df)
 
     if verbose:
         logger.debug("processing gamelogs for %s", parsed_team)
@@ -251,12 +284,7 @@ def build_team_features(
         if team_prior.empty or opp_prior.empty:
             continue
 
-        team_means = team_prior[mean_cols].astype(float).mean()
-        opp_means = opp_prior[mean_cols].astype(float).mean()
-
-        row = {col: team_means[col] for col in mean_cols}
-        row.update({f"opp_{col.lower()}": opp_means[col] for col in mean_cols})
-        row.update(_context_features(team_prior, opp_prior, game_date))
+        row = _aggregate_features(team_prior, opp_prior, mean_cols, game_date)
         row.update(
             {
                 "team_name": parsed_team,
@@ -273,3 +301,65 @@ def build_team_features(
         rows.append(row)
 
     return pd.DataFrame.from_records(rows)
+
+
+def build_matchup_features(
+    gamelogs: pd.DataFrame | str,
+    team: str,
+    opponent: str,
+    team_at_home: bool = True,
+    neutral: bool = False,
+    as_of: str | pd.Timestamp | None = None,
+) -> pd.DataFrame | None:
+    """Build one model-ready feature row for an *unplayed* matchup.
+
+    Aggregates each side's season-to-date form (their games strictly before
+    ``as_of``) into a single row matching :func:`build_team_features`'s feature
+    schema, so a trained model can predict ``P(team beats opponent)``. Unlike
+    :func:`build_team_features`, no box score for the game is required -- this is
+    the inference path for games that haven't happened yet.
+
+    Args:
+        gamelogs: All teams' played games (a DataFrame or CSV path), scraper
+            schema.
+        team: Focal team (the one whose win probability is predicted).
+        opponent: Opposing team.
+        team_at_home: Whether ``team`` is the home side (ignored if ``neutral``).
+        neutral: Whether the game is at a neutral site.
+        as_of: Only games strictly before this date inform the features;
+            defaults to the day after the latest game in ``gamelogs``.
+
+    Returns:
+        A one-row DataFrame, or ``None`` if either side has no prior games.
+    """
+    if isinstance(gamelogs, str):
+        gamelogs = pd.read_csv(gamelogs)
+
+    df = gamelogs.copy()
+    df["Date"] = pd.to_datetime(df["Date"], format="%Y-%m-%d", errors="coerce")
+    df = add_per_game_metrics(df)
+
+    focal = names.normalize_team_name(team)
+    opp = names.normalize_team_name(opponent)
+    cutoff = (
+        pd.Timestamp(as_of)
+        if as_of is not None
+        else df["Date"].max() + pd.Timedelta(days=1)
+    )
+
+    team_prior = df[(df["team"] == focal) & (df["Date"] < cutoff)].sort_values("Date")
+    opp_prior = df[(df["team"] == opp) & (df["Date"] < cutoff)].sort_values("Date")
+    if team_prior.empty or opp_prior.empty:
+        logger.info("insufficient prior games for %s vs %s", focal, opp)
+        return None
+
+    row = _aggregate_features(team_prior, opp_prior, _mean_cols(df), cutoff)
+    row.update(
+        {
+            "team_name": focal,
+            "opponent_name": opp,
+            "team_at_home": 0 if neutral else int(team_at_home),
+            "neutral_site": int(neutral),
+        }
+    )
+    return pd.DataFrame([row])

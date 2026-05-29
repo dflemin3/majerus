@@ -178,6 +178,24 @@ def test_build_team_features_output_is_finite_and_one_row_per_game(
     assert numeric.shape[1] > 40
 
 
+def test_build_team_features_coerces_string_point_columns(
+    tiny_gamelog_df: pd.DataFrame,
+) -> None:
+    """Regression: object-dtype point columns must not string-concat total_score.
+
+    The historical data/ CSVs store points as strings (literal "NAN" for
+    unplayed games); ``team_points + opponent_points`` on object columns yields
+    e.g. "73.051.0" and breaks parquet serialization.
+    """
+    df = tiny_gamelog_df.copy()
+    df["team_points"] = df["team_points"].astype(str)
+    df["opponent_points"] = df["opponent_points"].astype(str)
+
+    result = build_team_features(df, "duke", skip_first_n=2)
+    assert result is not None
+    assert pd.api.types.is_numeric_dtype(result["total_score"])
+
+
 @pytest.mark.parametrize("team", ["north-carolina", "kansas"])
 def test_build_team_features_works_for_multiple_teams(
     tiny_gamelog_df: pd.DataFrame, team: str
