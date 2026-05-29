@@ -184,6 +184,36 @@ def _mean_cols(df: pd.DataFrame) -> list[str]:
     return cols + [col for col in _ADVANCED_COLS if col in df.columns]
 
 
+def _matchup_edges(
+    team_means: pd.Series,
+    opp_means: pd.Series,
+    context: dict[str, float],
+    team_prior: pd.DataFrame,
+) -> dict[str, float]:
+    """Explicit matchup edges, form momentum, and volatility (consistency).
+
+    All quantities are functions of the prior-games aggregates already computed
+    for the row, so they add no new leakage. The set is deliberately collinear
+    with its inputs -- feature selection (downstream) prunes the redundancy.
+    """
+    return {
+        # Matchup edges: pre-compute the deltas a linear model would otherwise
+        # have to learn from the separate team / opp columns.
+        "off_def_edge": team_means["off_eff"] - opp_means["def_eff"],
+        "def_off_edge": opp_means["off_eff"] - team_means["def_eff"],
+        "net_edge": team_means["net_eff"] - opp_means["net_eff"],
+        "expected_pace": 0.5 * (team_means["pace"] + opp_means["pace"]),
+        "pace_diff": team_means["pace"] - opp_means["pace"],
+        "win_pct_diff": context["win_pct"] - context["opp_win_pct"],
+        # Form trend: recent (last-5) form relative to the season-to-date mean.
+        "off_eff_momentum": context["recent_off_eff"] - team_means["off_eff"],
+        "win_pct_momentum": context["recent_win_pct"] - context["win_pct"],
+        # Volatility: how consistent the team has been (population std).
+        "margin_std": float(team_prior["margin"].std(ddof=0)),
+        "off_eff_std": float(team_prior["off_eff"].std(ddof=0)),
+    }
+
+
 def _aggregate_features(
     team_prior: pd.DataFrame,
     opp_prior: pd.DataFrame,
@@ -193,8 +223,8 @@ def _aggregate_features(
     """Aggregate one feature row from a team's and opponent's prior games.
 
     Both ``team_prior`` and ``opp_prior`` must be sorted by date ascending.
-    Produces the team means, the ``opp_*`` opponent means, and form context --
-    shared by per-game (:func:`build_team_features`) and matchup
+    Produces the team means, the ``opp_*`` opponent means, form context, and
+    matchup edges -- shared by per-game (:func:`build_team_features`) and matchup
     (:func:`build_matchup_features`) construction.
     """
     team_means = team_prior[mean_cols].astype(float).mean()
@@ -202,7 +232,9 @@ def _aggregate_features(
 
     row = {col: team_means[col] for col in mean_cols}
     row.update({f"opp_{col.lower()}": opp_means[col] for col in mean_cols})
-    row.update(_context_features(team_prior, opp_prior, game_date))
+    context = _context_features(team_prior, opp_prior, game_date)
+    row.update(context)
+    row.update(_matchup_edges(team_means, opp_means, context, team_prior))
     return row
 
 

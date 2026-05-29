@@ -162,6 +162,49 @@ def test_build_team_features_omits_advanced_when_absent(
     assert "ORtg" not in result.columns
 
 
+def test_build_team_features_matchup_edges_form_and_volatility(
+    tiny_gamelog_df: pd.DataFrame,
+) -> None:
+    """Explicit matchup edges, form momentum, and volatility are derived from the
+    same prior-games aggregates (so they read as a spec, not magic)."""
+    result = build_team_features(tiny_gamelog_df, "duke", skip_first_n=2)
+    assert result is not None
+
+    for col in (
+        "off_def_edge",
+        "def_off_edge",
+        "net_edge",
+        "expected_pace",
+        "pace_diff",
+        "win_pct_diff",
+        "off_eff_momentum",
+        "win_pct_momentum",
+        "margin_std",
+        "off_eff_std",
+    ):
+        assert col in result.columns, f"missing engineered column {col!r}"
+
+    # Edges/momentum are exact functions of their component columns.
+    np.testing.assert_allclose(
+        result["off_def_edge"], result["off_eff"] - result["opp_def_eff"]
+    )
+    np.testing.assert_allclose(
+        result["net_edge"], result["net_eff"] - result["opp_net_eff"]
+    )
+    np.testing.assert_allclose(
+        result["win_pct_diff"], result["win_pct"] - result["opp_win_pct"]
+    )
+    np.testing.assert_allclose(
+        result["off_eff_momentum"], result["recent_off_eff"] - result["off_eff"]
+    )
+    np.testing.assert_allclose(
+        result["expected_pace"], 0.5 * (result["pace"] + result["opp_pace"])
+    )
+    # Volatility (consistency) is non-negative.
+    assert (result["margin_std"] >= 0).all()
+    assert (result["off_eff_std"] >= 0).all()
+
+
 def test_build_team_features_output_is_finite_and_one_row_per_game(
     tiny_gamelog_df: pd.DataFrame,
 ) -> None:
