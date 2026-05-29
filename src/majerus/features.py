@@ -1,14 +1,25 @@
-"""Per-game feature aggregation.
+"""Per-game feature engineering and aggregation.
 
 Converts a season's gamelogs (one row per played game) into a modelling
-dataset where each row is a single game with aggregated prior-games stats
-for both the focal team and its opponent.
+dataset where each row is a single game described by the *prior-games*
+form of both the focal team and its opponent -- so nothing leaks from the
+game being predicted.
+
+Two layers:
+
+* :func:`add_per_game_metrics` derives KenPom-style per-game metrics
+  (possessions, offensive/defensive efficiency, four factors, ...) from the
+  raw box score.
+* :func:`build_team_features` aggregates those plus the raw stats over each
+  team's prior games, mirrors them for the opponent, and adds form / rest /
+  streak context -- a deliberately wide candidate set for later selection.
 """
 
 from __future__ import annotations
 
 import logging
 
+import numpy as np
 import pandas as pd
 
 from . import names
@@ -16,10 +27,10 @@ from . import names
 logger = logging.getLogger(__name__)
 
 
-__all__ = ["build_team_features"]
+__all__ = ["add_per_game_metrics", "build_team_features"]
 
 
-# Basic-stat columns the scraper emits for the focal team.
+# Raw basic-stat columns the scraper emits for the focal team.
 _TEAM_FEATURE_COLS = [
     "FGA",
     "FG%",
@@ -36,22 +47,90 @@ _TEAM_FEATURE_COLS = [
     "PF",
 ]
 
-# Opponent-side mirror columns the scraper emits.
-_OPP_FEATURE_COLS = [
-    "opp_fga",
-    "opp_fg%",
-    "opp_3pa",
-    "opp_3p%",
-    "opp_fta",
-    "opp_ft%",
-    "opp_orb",
-    "opp_trb",
-    "opp_ast",
-    "opp_stl",
-    "opp_blk",
-    "opp_tov",
-    "opp_pf",
+# KenPom-style per-game metrics added by :func:`add_per_game_metrics` and then
+# averaged over each team's prior games.
+DERIVED_METRICS = [
+    "possessions",
+    "off_eff",
+    "def_eff",
+    "net_eff",
+    "pace",
+    "efg",
+    "tov_pct",
+    "orb_pct",
+    "ft_rate",
+    "margin",
 ]
+
+# Optional advanced columns the combined scraper provides; passed through
+# (averaged over prior games) when present in the input frame.
+_ADVANCED_COLS = [
+    "ORtg",
+    "DRtg",
+    "Pace",
+    "FTr",
+    "3PAr",
+    "TS%",
+    "TRB%",
+    "AST%",
+    "STL%",
+    "BLK%",
+    "off_eFG%",
+    "off_TOV%",
+    "off_ORB%",
+    "off_FT/FGA",
+    "def_eFG%",
+    "def_TOV%",
+    "def_ORB%",
+    "def_FT/FGA",
+]
+
+
+def add_per_game_metrics(df: pd.DataFrame) -> pd.DataFrame:
+    """Return ``df`` with KenPom-style per-game metrics appended.
+
+    All metrics are derived from the raw box score (Dean Oliver possessions,
+    points-per-100 efficiency, the offensive Four Factors), so they work on
+    basic-only gamelogs as well as combined basic+advanced ones. Non-finite
+    results (e.g. a divide-by-zero on degenerate rows) are coerced to ``NaN``.
+
+    Args:
+        df: Gamelogs in the scraper's canonical schema (needs ``FG``, ``FGA``,
+            ``3P``, ``FTA``, ``ORB``, ``TOV``, ``team_points``,
+            ``opponent_points`` and their ``opp_*`` mirrors).
+
+    Returns:
+        A copy of ``df`` with the :data:`DERIVED_METRICS` columns (plus the
+        intermediate ``opp_possessions``) added.
+    """
+    out = df.copy()
+    # Box-score columns can arrive as strings (e.g. the historical CSVs use a
+    # literal "NAN" for unplayed games, which pandas doesn't read as NA), so
+    # coerce everything we compute on to numeric first.
+    cols = [
+        "FG", "FGA", "3P", "FTA", "ORB", "TOV", "TRB",
+        "team_points", "opponent_points",
+        "opp_fga", "opp_orb", "opp_tov", "opp_fta", "opp_trb",
+    ]  # fmt: skip
+    num = {c: pd.to_numeric(df[c], errors="coerce") for c in cols}
+
+    poss = num["FGA"] - num["ORB"] + num["TOV"] + 0.44 * num["FTA"]
+    opp_poss = num["opp_fga"] - num["opp_orb"] + num["opp_tov"] + 0.44 * num["opp_fta"]
+    opp_drb = num["opp_trb"] - num["opp_orb"]
+
+    out["possessions"] = poss
+    out["opp_possessions"] = opp_poss
+    out["off_eff"] = 100.0 * num["team_points"] / poss
+    out["def_eff"] = 100.0 * num["opponent_points"] / opp_poss
+    out["net_eff"] = out["off_eff"] - out["def_eff"]
+    out["pace"] = 0.5 * (poss + opp_poss)
+    out["efg"] = (num["FG"] + 0.5 * num["3P"]) / num["FGA"]
+    out["tov_pct"] = num["TOV"] / (num["FGA"] + 0.44 * num["FTA"] + num["TOV"])
+    out["orb_pct"] = num["ORB"] / (num["ORB"] + opp_drb)
+    out["ft_rate"] = num["FTA"] / num["FGA"]
+    out["margin"] = num["team_points"] - num["opponent_points"]
+
+    return out.replace([np.inf, -np.inf], np.nan)
 
 
 def _home_name(location: str, team: str, opponent: str) -> str:
@@ -59,6 +138,40 @@ def _home_name(location: str, team: str, opponent: str) -> str:
     if location in ("H", "N"):
         return team
     return opponent
+
+
+def _trailing_win_streak(won: np.ndarray) -> int:
+    """Count consecutive wins at the end of a date-ordered win/loss array."""
+    streak = 0
+    for w in won[::-1]:
+        if w != 1:
+            break
+        streak += 1
+    return streak
+
+
+def _context_features(
+    team_prior: pd.DataFrame, opp_prior: pd.DataFrame, game_date: pd.Timestamp
+) -> dict[str, float]:
+    """Form / rest / streak context from each side's prior games.
+
+    ``team_prior`` and ``opp_prior`` must be sorted by date ascending.
+    """
+    won = team_prior["team_won"].to_numpy()
+    opp_won = opp_prior["team_won"].to_numpy()
+    rest_days = (game_date - team_prior["Date"].max()).days
+
+    return {
+        "games_played": float(len(team_prior)),
+        "rest_days": float(rest_days),
+        "win_pct": float(won.mean()),
+        "recent_win_pct": float(won[-5:].mean()),
+        "win_streak": float(_trailing_win_streak(won)),
+        "recent_off_eff": float(team_prior["off_eff"].tail(5).mean()),
+        "recent_def_eff": float(team_prior["def_eff"].tail(5).mean()),
+        "opp_win_pct": float(opp_won.mean()),
+        "opp_recent_win_pct": float(opp_won[-5:].mean()),
+    }
 
 
 def build_team_features(
@@ -107,21 +220,14 @@ def build_team_features(
     df["total_score"] = df["team_points"] + df["opponent_points"]
     df["Date"] = pd.to_datetime(df["Date"], format="%Y-%m-%d")
 
-    final_cols = (
-        list(_TEAM_FEATURE_COLS)
-        + list(_OPP_FEATURE_COLS)
-        + [
-            "team_name",
-            "opponent_name",
-            "team_at_home",
-            "neutral_site",
-            "team_won",
-            "total_score",
-            "Date",
-            "location",
-            "home_name",
-        ]
-    )
+    # Derive KenPom-style per-game metrics for every team's games up front so
+    # both the focal team and its opponents can be aggregated from them.
+    df = add_per_game_metrics(df)
+
+    # Columns averaged over each team's prior-games window. Advanced columns
+    # are included only when the combined scraper supplied them.
+    mean_cols = list(_TEAM_FEATURE_COLS) + DERIVED_METRICS
+    mean_cols += [col for col in _ADVANCED_COLS if col in df.columns]
 
     if verbose:
         logger.debug("processing gamelogs for %s", parsed_team)
@@ -132,34 +238,38 @@ def build_team_features(
         return None
     team_df = team_df.sort_values("Date").reset_index(drop=True)
 
-    games = []
+    rows = []
     for ii in range(skip_first_n, len(team_df)):
-        opp = team_df.iloc[ii]["opponent"]
-        game_date = team_df.iloc[ii]["Date"]
+        game = team_df.iloc[ii]
+        opp = game["opponent"]
+        game_date = game["Date"]
 
         team_prior = team_df[team_df["Date"] < game_date]
         opp_full = df[df["team"] == opp]
-        opp_prior = opp_full[opp_full["Date"] < game_date]
+        opp_prior = opp_full[opp_full["Date"] < game_date].sort_values("Date")
 
         if team_prior.empty or opp_prior.empty:
             continue
 
-        team_stats = team_prior[_TEAM_FEATURE_COLS].astype(float).mean()
-        opp_stats = opp_prior[_TEAM_FEATURE_COLS].astype(float).mean()
-        # Opponent's prior stats live in the focal-team columns from
-        # opp's perspective; rename to opp_* for the output row.
-        opp_stats.index = _OPP_FEATURE_COLS
+        team_means = team_prior[mean_cols].astype(float).mean()
+        opp_means = opp_prior[mean_cols].astype(float).mean()
 
-        row = list(team_stats.values) + list(opp_stats.values)
-        row.append(parsed_team)
-        row.append(opp)
-        row.append(team_df.iloc[ii]["team_at_home"])
-        row.append(team_df.iloc[ii]["neutral_site"])
-        row.append(team_df.iloc[ii]["team_won"])
-        row.append(team_df.iloc[ii]["total_score"])
-        row.append(game_date)
-        row.append(team_df.iloc[ii]["location"])
-        row.append(team_df.iloc[ii]["home_name"])
-        games.append(row)
+        row = {col: team_means[col] for col in mean_cols}
+        row.update({f"opp_{col.lower()}": opp_means[col] for col in mean_cols})
+        row.update(_context_features(team_prior, opp_prior, game_date))
+        row.update(
+            {
+                "team_name": parsed_team,
+                "opponent_name": opp,
+                "team_at_home": game["team_at_home"],
+                "neutral_site": game["neutral_site"],
+                "team_won": game["team_won"],
+                "total_score": game["total_score"],
+                "Date": game_date,
+                "location": game["location"],
+                "home_name": game["home_name"],
+            }
+        )
+        rows.append(row)
 
-    return pd.DataFrame.from_records(games, columns=final_cols)
+    return pd.DataFrame.from_records(rows)

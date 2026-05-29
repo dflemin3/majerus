@@ -9,10 +9,39 @@ existed cannot recur.
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import pytest
 
-from majerus.features import build_team_features
+from majerus.features import add_per_game_metrics, build_team_features
+
+
+def test_add_per_game_metrics_known_values() -> None:
+    """KenPom-style per-game metrics match hand-computed values."""
+    row = pd.DataFrame(
+        {
+            "FG": [25.0], "FGA": [60.0], "3P": [8.0], "FTA": [20.0],
+            "ORB": [10.0], "TOV": [12.0], "TRB": [33.0],
+            "team_points": [70.0], "opponent_points": [65.0],
+            "opp_fga": [58.0], "opp_orb": [8.0], "opp_tov": [10.0],
+            "opp_fta": [15.0], "opp_trb": [30.0],
+        }
+    )  # fmt: skip
+    out = add_per_game_metrics(row).iloc[0]
+
+    # possessions = FGA - ORB + TOV + 0.44*FTA
+    assert out["possessions"] == pytest.approx(70.8)
+    assert out["opp_possessions"] == pytest.approx(66.6)
+    assert out["off_eff"] == pytest.approx(100 * 70 / 70.8)
+    assert out["def_eff"] == pytest.approx(100 * 65 / 66.6)
+    assert out["net_eff"] == pytest.approx(100 * 70 / 70.8 - 100 * 65 / 66.6)
+    assert out["pace"] == pytest.approx(0.5 * (70.8 + 66.6))
+    # four factors
+    assert out["efg"] == pytest.approx(29 / 60)
+    assert out["tov_pct"] == pytest.approx(12 / 80.8)
+    assert out["orb_pct"] == pytest.approx(10 / 32)  # ORB / (ORB + opp_DRB)
+    assert out["ft_rate"] == pytest.approx(20 / 60)
+    assert out["margin"] == pytest.approx(5.0)
 
 
 def test_build_team_features_returns_dataframe(tiny_gamelog_df: pd.DataFrame) -> None:
@@ -72,6 +101,81 @@ def test_build_team_features_uses_lowercase_scraper_schema(
     # capitalised variant we get a KeyError that bubbles out here.
     result = build_team_features(tiny_gamelog_df, "duke", skip_first_n=2)
     assert result is not None
+
+
+def test_build_team_features_includes_derived_team_and_opp_metrics(
+    tiny_gamelog_df: pd.DataFrame,
+) -> None:
+    """Output carries KenPom-style metrics for both the team and the opponent."""
+    result = build_team_features(tiny_gamelog_df, "duke", skip_first_n=2)
+    assert result is not None
+    for metric in ("off_eff", "def_eff", "net_eff", "efg", "tov_pct", "ft_rate"):
+        assert metric in result.columns, f"missing team metric {metric!r}"
+        assert f"opp_{metric}" in result.columns, f"missing opp metric opp_{metric!r}"
+
+
+def test_build_team_features_context_columns_are_sane(
+    tiny_gamelog_df: pd.DataFrame,
+) -> None:
+    """Form / rest / streak context columns exist and hold plausible values."""
+    result = build_team_features(tiny_gamelog_df, "duke", skip_first_n=2)
+    assert result is not None
+    for col in (
+        "rest_days",
+        "win_pct",
+        "recent_win_pct",
+        "win_streak",
+        "games_played",
+        "opp_win_pct",
+    ):
+        assert col in result.columns, f"missing context column {col!r}"
+    assert (result["win_pct"].between(0.0, 1.0)).all()
+    assert (result["recent_win_pct"].between(0.0, 1.0)).all()
+    assert (result["rest_days"] >= 0).all()
+    assert (result["win_streak"] >= 0).all()
+    assert (result["games_played"] >= 2).all()  # skip_first_n warmup
+
+
+def test_build_team_features_passes_through_advanced_columns(
+    tiny_gamelog_df: pd.DataFrame,
+) -> None:
+    """When the combined scraper's advanced columns are present, they survive."""
+    df = tiny_gamelog_df.copy()
+    rng = np.random.default_rng(0)
+    df["ORtg"] = rng.uniform(90, 120, size=len(df))
+    df["DRtg"] = rng.uniform(90, 120, size=len(df))
+    df["Pace"] = rng.uniform(60, 75, size=len(df))
+
+    result = build_team_features(df, "duke", skip_first_n=2)
+    assert result is not None
+    for col in ("ORtg", "DRtg", "Pace"):
+        assert col in result.columns
+        assert f"opp_{col.lower()}" in result.columns
+
+
+def test_build_team_features_omits_advanced_when_absent(
+    tiny_gamelog_df: pd.DataFrame,
+) -> None:
+    """Basic-only input (e.g. the historical data/ CSVs) yields no advanced cols."""
+    result = build_team_features(tiny_gamelog_df, "duke", skip_first_n=2)
+    assert result is not None
+    assert "ORtg" not in result.columns
+
+
+def test_build_team_features_output_is_finite_and_one_row_per_game(
+    tiny_gamelog_df: pd.DataFrame,
+) -> None:
+    """Engineered features are finite and there is one row per post-warmup game."""
+    result = build_team_features(tiny_gamelog_df, "duke", skip_first_n=2)
+    assert result is not None
+
+    numeric = result.select_dtypes("number")
+    assert not np.isinf(numeric.to_numpy()).any()
+    assert not numeric.isna().to_numpy().any()
+    # One feature row per game date.
+    assert result["Date"].is_unique
+    # Deliberately wide candidate set for downstream selection.
+    assert numeric.shape[1] > 40
 
 
 @pytest.mark.parametrize("team", ["north-carolina", "kansas"])
